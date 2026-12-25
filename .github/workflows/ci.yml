@@ -7,8 +7,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Read-only by default: only the release job needs to write to the
+# repository, and a PR build has no business holding a token that can.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -111,7 +113,11 @@ jobs:
           cache: true
       - run: ./tool/ci_run.sh ./tool/bootstrap.sh
       - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY/CodeQL" || true
+        # The CodeQL path is only removed when the variable is actually set:
+        # unset, it expanded to "/CodeQL" and ran `sudo rm -rf /CodeQL`.
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost || true
+          if [ -n "${AGENT_TOOLSDIRECTORY:-}" ]; then sudo rm -rf "${AGENT_TOOLSDIRECTORY}/CodeQL" || true; fi
       - name: Pre-install NDK
         run: ./tool/install_ndk.sh
       # Without the release-key secrets, APKs are signed with Gradle's debug
@@ -144,7 +150,14 @@ jobs:
           cp $out/app-x86_64-release.apk      dist/sudosend-android-x86_64.apk
           cp $out/app-release.apk             dist/sudosend-android-universal.apk
           ls -la dist
+      # Only a real release run is given the signing key. This step used to
+      # run on every push and every same-repo pull request, executing
+      # tool/sign_apk.sh from that branch's own checkout with the keystore and
+      # all three passwords in its environment — one line added to that script
+      # in a PR would have exfiltrated the Android signing identity, which
+      # cannot be rotated without breaking updates for every installed user.
       - name: Sign with the release key
+        if: needs.check.outputs.release == 'true'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
@@ -295,36 +308,20 @@ jobs:
           name: sudosend-macos
           path: dist/*
 
-  ios:
-    name: iOS (unsigned IPA)
-    needs: check
-    if: needs.check.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-      - run: PLATFORMS=ios ./tool/ci_run.sh ./tool/bootstrap.sh
-      - run: ./tool/ci_run.sh ./tool/apple_pods.sh ios
-      - run: ./tool/ci_run.sh flutter build ios --release --no-codesign
-      - name: Package unsigned IPA
-        run: |
-          mkdir -p dist Payload
-          cp -R build/ios/iphoneos/Runner.app Payload/
-          zip -qry dist/sudosend-ios-unsigned.ipa Payload
-          ls -la dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sudosend-ios
-          path: dist/*
+  # iOS is not built or published. The native side of the platform bridge
+  # (lib/platform/native_bridge.dart) is Android-only: on iOS there is no
+  # multicast lock, so LAN discovery does not work, and there are no
+  # notifications, no share intake and no downloads directory. Shipping an
+  # IPA presented a platform that cannot do the one thing the app is for.
+  # Restore this job once the Swift side exists.
 
   release:
     name: GitHub Release
     if: needs.check.outputs.release == 'true'
-    needs: [check, android, linux, linux-arm64, windows, macos, ios]
+    needs: [check, android, linux, linux-arm64, windows, macos]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
       - name: Signing status

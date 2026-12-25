@@ -188,7 +188,7 @@ class _PairCard extends StatelessWidget {
                 color: AppColors.cyan,
                 onPressed: busy || !online || !pair.enabled
                     ? null
-                    : controller.syncNow,
+                    : () => controller.syncPair(pair.id),
               ),
               if (isDesktop)
                 GhostButton(

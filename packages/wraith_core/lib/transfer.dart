@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
+import 'disk.dart';
 import 'hashing.dart';
 import 'identity.dart';
 import 'journal.dart';
@@ -14,6 +15,8 @@ import 'pairing.dart';
 import 'receipt.dart';
 import 'sync.dart';
 import 'util.dart';
+
+export 'util.dart' show inflateBounded;
 import 'wraith.dart';
 
 const int kMaxTextLength = 64 * 1024;
@@ -47,7 +50,7 @@ class IncomingRequest {
     this.syncId,
     this.previews = const {},
   })  : id = '${DateTime.now().microsecondsSinceEpoch}-${_seq++}',
-        totalBytes = files.fold<int>(0, (a, f) => a + f.size);
+        totalBytes = totalDeclaredBytes(files);
 
   static int _seq = 0;
 
@@ -133,7 +136,23 @@ class TransferEngine {
     this.saveDirFor,
     this.limits = const ConnectionLimits(),
     this.basePort = kTransferPort,
+    this.storageGuard = true,
+    this.markReceivedFiles = true,
   });
+
+  /// Refuse an offer that would not fit on the destination volume, keeping
+  /// [reserveBytes] spare. Lives here rather than in the app so the CLI gets
+  /// it too: `sudosend receive --yes` used to fill a volume to zero and then
+  /// fail mid-write.
+  final bool storageGuard;
+
+  /// Mark received files as coming from the network (Windows
+  /// Mark-of-the-Web, macOS quarantine), so SmartScreen and Gatekeeper still
+  /// warn about them. Also previously app-only.
+  final bool markReceivedFiles;
+
+  /// Free space to keep spare when [storageGuard] is on.
+  static const int reserveBytes = 200 * 1024 * 1024;
 
   final DeviceIdentity identity;
   final TrustStore trust;
@@ -193,8 +212,23 @@ class TransferEngine {
   int _pendingPrompts = 0;
   final Map<String, DateTime> _pairTokens = {};
 
+  /// Part files currently open for writing.
+  ///
+  /// The part path is deliberately a function of (folder, name, sender, size)
+  /// so a resumed transfer finds its own partial file. But two sessions from
+  /// the same device may run at once, and both used to open the *same* part
+  /// file: each verified the SHA-256 of the bytes it personally received, not
+  /// of the bytes on disk, so one session could rename a file whose contents
+  /// the other had interleaved — and sign a delivery receipt for it.
+  final Set<String> _openParts = {};
+
   static const Duration _approvalTimeout = Duration(minutes: 2);
   static const Duration _idleTimeout = Duration(seconds: 30);
+
+  /// How long an unauthenticated connection may take to finish its
+  /// handshake. Generous for a LAN, short enough that stalled connections
+  /// cannot sit in the receive slots.
+  static const Duration _handshakeDeadline = Duration(seconds: 20);
 
   Future<void> start() async {
     final attempts = basePort == 0 ? 1 : 10;
@@ -270,7 +304,9 @@ class TransferEngine {
       reason = 'busy';
     } else if ((_activeByIp[ip] ?? 0) >= limits.maxActivePerIp) {
       reason = 'too-many-connections';
-    } else if (hits.length > limits.maxPerMinutePerIp) {
+      // `hits` already includes this connection, so `>` allowed one more than
+      // the documented limit (21 where PROTOCOL.md §8 says 20).
+    } else if (hits.length >= limits.maxPerMinutePerIp) {
       reason = 'rate-limit';
     }
     if (reason != null) {
@@ -517,10 +553,16 @@ class TransferEngine {
     File? partFile;
     var keepPartial = false;
     var prompting = false;
+    final reservedParts = <String>[];
     try {
       socket.setOption(SocketOption.tcpNoDelay, true);
       final reader = FrameReader(socket);
-      final hs = await wraithHandshake(socket: socket, reader: reader, me: identity, initiator: false);
+      // A wall-clock deadline for reaching the authenticated state. Each
+      // individual read already had a timeout, but nothing bounded the
+      // handshake as a whole, so a few addresses trickling bytes could hold
+      // every receive slot indefinitely and answer real senders with "busy".
+      final hs = await wraithHandshake(socket: socket, reader: reader, me: identity, initiator: false)
+          .timeout(_handshakeDeadline, onTimeout: () => throw const WraithException('Handshake timed out'));
       channel = hs.channel;
 
       final offer = (await channel.expect(Frame.offer, timeout: _idleTimeout)).json();
@@ -644,6 +686,20 @@ class TransferEngine {
         previews: previews,
       );
 
+      // Free space is checked before anything is accepted, including for a
+      // paired, synced or auto-accepted sender.
+      if (storageGuard && files.isNotEmpty) {
+        final dest = syncRoot ?? await (saveDirFor?.call(hs.peerName, hs.peerFingerprint) ?? saveDir());
+        final free = (await diskSpace(dest.path))?.$1;
+        final total = totalDeclaredBytes(files);
+        if (free != null && (total <= 0 || total > free - reserveBytes)) {
+          onRejected?.call(ip, 'no-space');
+          request.respond(false);
+          await channel.send(Frame.decline);
+          return;
+        }
+      }
+
       if (paired || syncRoot != null || (autoAccept?.call(request) ?? false)) {
         request.respond(true);
       } else if (speedTest) {
@@ -722,6 +778,11 @@ class TransferEngine {
         final base = segs.last;
         final part = File(p.join(dir.path, '.$base.${hs.peerFingerprint.substring(0, 8)}-${files[i].size}.sudosend-part'));
         if (!p.isWithin(root.path, part.path)) throw const WraithException('Unsafe path rejected');
+        // Refuse rather than share a part file with a session already writing
+        // it: sharing produced a kept file whose bytes no one had verified.
+        if (_openParts.contains(part.path)) {
+          throw const WraithException('That file is already being received from this device');
+        }
         var offset = 0;
         if (await part.exists()) {
           final len = await part.length();
@@ -733,6 +794,8 @@ class TransferEngine {
         }
         if (offset > 0) resume['$i'] = offset;
         targets.add(_Target(dir, base, part, offset));
+        _openParts.add(part.path);
+        reservedParts.add(part.path);
       }
 
       final activeJob = TransferJob(
@@ -799,6 +862,12 @@ class TransferEngine {
           final out = raf;
           final h = hasher;
           if (out == null || h == null) throw const WraithException('Protocol violation (data outside file)');
+          // PROTOCOL.md §4 caps a DATA body at 256 KiB. The compressed path
+          // already enforced it through inflateBounded; the plain path used
+          // to accept anything up to the 1 MiB frame ceiling.
+          if (msg.type == Frame.data && msg.body.length > kChunkSize) {
+            throw const WraithException('Protocol violation (data frame too large)');
+          }
           final body = msg.type == Frame.dataZ
               ? inflateBounded(msg.body, min(kChunkSize, files[index].size - written))
               : msg.body;
@@ -849,6 +918,9 @@ class TransferEngine {
           }
           partFile = null;
           hasher = null;
+          // Marked here, not in the app layer, so a file received by the CLI
+          // carries the same OS-level warning as one received by the app.
+          if (markReceivedFiles) await markFromNetwork(dest.path);
           received.add(ReceiptFile(files[index].name, files[index].size, hexOf(digest)));
           activeJob.update(() {
             activeJob.savedPaths.add(dest.path);
@@ -897,6 +969,10 @@ class TransferEngine {
           (e is WraithException && e.message.startsWith('Connection closed'));
       job?.fail(e);
     } finally {
+      // Release the part files this session reserved, whatever happened.
+      for (final path in reservedParts) {
+        _openParts.remove(path);
+      }
       if (prompting) {
         _promptingIps.remove(ip);
         _pendingPrompts--;
@@ -1043,31 +1119,7 @@ bool worthCompressing(String name) {
   return dot < 0 || !_incompressible.contains(name.substring(dot + 1).toLowerCase());
 }
 
-/// Inflates raw-deflate [data], refusing to produce more than [maxOut]
-/// bytes (protection against decompression bombs).
-Uint8List inflateBounded(Uint8List data, int maxOut) {
-  final sink = _BoundedSink(maxOut);
-  final conv = ZLibDecoder(raw: true).startChunkedConversion(sink);
-  for (var o = 0; o < data.length; o += 8192) {
-    conv.add(Uint8List.sublistView(data, o, min(o + 8192, data.length)));
-  }
-  conv.close();
-  return sink.takeBytes();
-}
-
-class _BoundedSink implements Sink<List<int>> {
-  _BoundedSink(this.max);
-  final int max;
-  final BytesBuilder _b = BytesBuilder(copy: false);
-
-  @override
-  void add(List<int> data) {
-    if (_b.length + data.length > max) throw const WraithException('Compressed data expands too much');
-    _b.add(data);
-  }
-
-  @override
-  void close() {}
-
-  Uint8List takeBytes() => _b.takeBytes();
-}
+// `inflateBounded` now lives in util.dart so that every inflate in the
+// project — transfer chunks, sync manifests, OOXML document properties —
+// shares one bounded implementation. Re-exported here for callers (and
+// tests) that have always imported it from this library.

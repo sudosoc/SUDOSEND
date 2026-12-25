@@ -47,17 +47,62 @@ class Discovery {
   static final InternetAddress group = InternetAddress('239.255.77.23');
   static final RegExp _fpPattern = RegExp(r'^[0-9A-F]{32}$');
   static const Duration _interval = Duration(seconds: 3);
-  static const Duration _stale = Duration(seconds: 15);
+  static const Duration _stale = Duration(seconds: 10);
+
+  /// Hard ceilings. Announcements are unauthenticated, so one device can
+  /// claim as many fingerprints as it likes: without a cap the peer list and
+  /// the "heard recently" map grow until the app is killed, and every forged
+  /// packet costs a notify plus a re-sort of the whole list.
+  static const int _maxPeers = 256;
+  static const int _maxRecent = 512;
+  static const int _maxPerSource = 8;
+  static const Duration _recentTtl = Duration(minutes: 5);
+
+  /// Smallest gap between two replies to the same address, so a spoofed
+  /// `probe` cannot turn every device on the network into a reflector
+  /// pointed at one victim.
+  static const Duration _replyCooldown = Duration(seconds: 2);
 
   RawDatagramSocket? _socket;
   Timer? _announceTimer;
   Timer? _pruneTimer;
+  Timer? _changeTimer;
   int _ticks = 0;
   List<InternetAddress> _targets = [];
   final Map<String, Peer> _peers = {};
+  final Map<String, DateTime> _repliedTo = {};
+  List<Peer>? _sorted;
 
-  List<Peer> get peers => _peers.values.toList()
-    ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  List<Peer> get peers => _sorted ??= (_peers.values.toList()
+    ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase())));
+
+  /// Coalesces change notifications: a packet storm then costs one rebuild
+  /// instead of one per datagram.
+  void _changed() {
+    _sorted = null;
+    if (_changeTimer != null) return;
+    _changeTimer = Timer(const Duration(milliseconds: 250), () {
+      _changeTimer = null;
+      onChanged();
+    });
+  }
+
+  /// How many peers claim to come from [address].
+  int _fromSource(String address) =>
+      _peers.values.where((p) => p.address.address == address).length;
+
+  /// True when a reply to [address] is allowed now.
+  bool _mayReply(String address) {
+    final now = DateTime.now();
+    final last = _repliedTo[address];
+    if (last != null && now.difference(last) < _replyCooldown) return false;
+    if (_repliedTo.length > _maxRecent) {
+      _repliedTo.removeWhere((_, t) => now.difference(t) > _replyCooldown);
+      if (_repliedTo.length > _maxRecent) return false;
+    }
+    _repliedTo[address] = now;
+    return true;
+  }
 
   Future<void> start() async {
     final socket = await RawDatagramSocket.bind(
@@ -73,7 +118,10 @@ class Discovery {
     } catch (_) {
       // Some interfaces refuse multicast; broadcast still works.
     }
-    socket.listen(_onEvent);
+    // An asynchronous socket error (an ICMP port-unreachable surfacing as a
+    // SocketException on Windows, for instance) used to escape as an
+    // unhandled error and silently end discovery for the rest of the run.
+    socket.listen(_onEvent, onError: (Object _) {}, cancelOnError: false);
     _socket = socket;
     await _refreshTargets();
     _announce(_beacon);
@@ -110,6 +158,8 @@ class Discovery {
     if (!_quiet) _announce('bye');
     _announceTimer?.cancel();
     _pruneTimer?.cancel();
+    _changeTimer?.cancel();
+    _changeTimer = null;
     _socket?.close();
     _socket = null;
   }
@@ -159,9 +209,16 @@ class Discovery {
     if (event != RawSocketEvent.read) return;
     final socket = _socket;
     if (socket == null) return;
-    Datagram? dg;
-    while ((dg = socket.receive()) != null) {
-      _handle(dg!);
+    while (true) {
+      final Datagram? dg;
+      try {
+        dg = socket.receive();
+      } catch (_) {
+        // One unreadable datagram must not end the receive loop.
+        return;
+      }
+      if (dg == null) return;
+      _handle(dg);
     }
   }
 
@@ -182,7 +239,10 @@ class Discovery {
 
     if (type == 'probe') {
       // Someone is looking for receivers; answer unless we are passive too.
-      if (!_quiet) {
+      // Rate-limited per address: the source of a datagram is unverified, so
+      // an attacker can spoof a victim's address and have every device here
+      // answer it at once.
+      if (!_quiet && _mayReply(dg.address.address)) {
         try {
           _socket?.send(_payload('reply'), dg.address, kDiscoveryPort);
         } catch (_) {}
@@ -190,10 +250,18 @@ class Discovery {
       return;
     }
     if (type == 'bye') {
-      _recent[id] = DateTime.now();
-      if (_peers.remove(id) != null) onChanged();
+      // Only remember a goodbye for a peer we actually knew. Recording every
+      // `bye` gave anyone on the network a free, permanent insert into
+      // `_recent`, one datagram at a time.
+      if (_peers.remove(id) != null) {
+        _recent[id] = DateTime.now();
+        _changed();
+      }
       return;
     }
+    // Anything other than an announce or a reply is not a presence claim, and
+    // must not fall through to the peer-creation path below.
+    if (type != 'announce' && type != 'reply') return;
     final port = m['port'];
     if (port is! int || port < 1 || port > 65535) return;
     final rawName = m['name'];
@@ -201,21 +269,31 @@ class Discovery {
     final peer = Peer(
       id: id,
       name: sanitizeDeviceName(rawName is String ? rawName : 'Unknown device'),
-      platform: rawPlatform is String && rawPlatform.length < 16 ? rawPlatform : 'unknown',
+      // Same content check as the handshake: only a known platform name is
+      // kept, so an announcement cannot smuggle escape sequences into it.
+      platform: rawPlatform is String && kKnownPlatforms.contains(rawPlatform) ? rawPlatform : 'unknown',
       address: dg.address,
       port: port,
       lastSeen: DateTime.now(),
     );
     final previous = _peers[id];
+    if (previous == null) {
+      // A fingerprint is free to invent, so cap both the list as a whole and
+      // how many identities one address may claim. Without this a single
+      // device can fill the list with thousands of forged peers, hiding the
+      // real ones and costing a notify plus a re-sort per packet.
+      if (_peers.length >= _maxPeers) return;
+      if (_fromSource(dg.address.address) >= _maxPerSource) return;
+    }
     _peers[id] = peer;
     final changed = previous == null ||
         previous.name != peer.name ||
         previous.address.address != peer.address.address ||
         previous.port != peer.port;
-    if (changed) onChanged();
+    if (changed) _changed();
 
     // Answer newcomers directly so they see us immediately.
-    if (type == 'announce' && previous == null && !_quiet) {
+    if (type == 'announce' && previous == null && !_quiet && _mayReply(dg.address.address)) {
       try {
         _socket?.send(_payload('reply'), dg.address, kDiscoveryPort);
       } catch (_) {}
@@ -230,7 +308,17 @@ class Discovery {
       _recent[id] = p.lastSeen;
       return true;
     });
-    if (_recent.length > 512) _recent.remove(_recent.keys.first);
-    if (_peers.length != before) onChanged();
+    // Age out `_recent` and, if it is still over the cap, drop the oldest
+    // entries in one pass. Removing a single key per tick could not keep up
+    // with a flood and the map grew without bound.
+    _recent.removeWhere((_, t) => now.difference(t) > _recentTtl);
+    if (_recent.length > _maxRecent) {
+      final byAge = _recent.entries.toList()..sort((a, b) => a.value.compareTo(b.value));
+      for (final e in byAge.take(_recent.length - _maxRecent)) {
+        _recent.remove(e.key);
+      }
+    }
+    _repliedTo.removeWhere((_, t) => now.difference(t) > _recentTtl);
+    if (_peers.length != before) _changed();
   }
 }

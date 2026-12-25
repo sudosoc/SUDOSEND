@@ -72,6 +72,27 @@ enum TransferStatus {
   cancelled,
 }
 
+/// Ceiling for a declared transfer size: 1 PiB, far above any real transfer
+/// and far below the point where a 64-bit sum wraps.
+const int kMaxDeclaredBytes = 1 << 50;
+
+/// Sums declared file sizes without letting an offer wrap the total.
+///
+/// Dart's `int` is a wrapping 64-bit value, so a peer offering two files of
+/// 2^62 bytes used to produce a *negative* total — which then satisfied every
+/// "does this fit on disk?" comparison and bypassed the storage guard. A sum
+/// that runs past the ceiling is clamped to it, so an absurd offer reads as
+/// far too big rather than as free.
+int totalDeclaredBytes(List<FileEntry> files) {
+  var total = 0;
+  for (final f in files) {
+    if (f.size < 0 || f.size > kMaxDeclaredBytes) return kMaxDeclaredBytes;
+    total += f.size;
+    if (total > kMaxDeclaredBytes) return kMaxDeclaredBytes;
+  }
+  return total;
+}
+
 class TransferJob {
   TransferJob({
     required this.direction,
@@ -81,7 +102,7 @@ class TransferJob {
     this.peerPlatform = 'unknown',
     this.text,
   })  : id = '${DateTime.now().microsecondsSinceEpoch}-${_seq++}',
-        totalBytes = files.fold<int>(0, (a, f) => a + f.size),
+        totalBytes = totalDeclaredBytes(files),
         startedAt = DateTime.now();
 
   static int _seq = 0;

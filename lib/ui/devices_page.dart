@@ -111,6 +111,7 @@ class _DevicesPageState extends State<DevicesPage> {
 
   Future<void> _newGroup(BuildContext context) async {
     final text = TextEditingController();
+    try {
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => GlassDialog(
@@ -130,6 +131,9 @@ class _DevicesPageState extends State<DevicesPage> {
     final n = name?.trim() ?? '';
     if (n.isEmpty || c.settings.deviceGroups.contains(n)) return;
     await c.settings.update((s) => s.deviceGroups = [...s.deviceGroups, n]);
+    } finally {
+      text.dispose();
+    }
   }
 }
 

@@ -135,6 +135,12 @@ fi
 
 # ── 3. Copy the app ──────────────────────────────────────────────────────
 step "Copying files…"
+# Check every source exists *before* removing the previous install. The old
+# order deleted a working install and only then discovered a truncated or
+# half-extracted archive, leaving the user with nothing at all.
+for required in sudosend lib data; do
+  [ -e "$SRC/$required" ] || die "'$required' is missing from $SRC — the download looks incomplete. Extract the archive again and re-run this script."
+done
 rm -rf "$PREFIX"
 mkdir -p "$PREFIX"
 cp -a "$SRC/sudosend" "$SRC/lib" "$SRC/data" "$PREFIX/"

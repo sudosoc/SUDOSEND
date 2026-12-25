@@ -622,10 +622,18 @@ class _TriRule extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final key = value == null ? 'default' : (value! ? 'on' : 'off');
-    return Row(
+    // An Expanded label next to a three-segment button is the tightest row in
+    // the app, and SegmentedButton will not shrink its labels — in Arabic,
+    // where these words are longer, it overflowed on a normal phone. The
+    // label goes above the control instead of beside it.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Expanded(child: Text(label, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5))),
-        SegmentedButton<String>(
+        Text(label, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+        const SizedBox(height: 6),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SegmentedButton<String>(
           showSelectedIcon: false,
           style: const ButtonStyle(visualDensity: VisualDensity.compact),
           segments: [
@@ -640,6 +648,7 @@ class _TriRule extends StatelessWidget {
             'off' => false,
             _ => null,
           }),
+          ),
         ),
       ],
     );

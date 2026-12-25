@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -81,10 +82,20 @@ class Updater {
         ..set(HttpHeaders.acceptHeader, 'application/vnd.github+json')
         ..set(HttpHeaders.userAgentHeader, 'SUDOSEND/$currentVersion');
       final res = await req.close().timeout(const Duration(seconds: 20));
-      final body = await res.transform(utf8.decoder).join();
       if (res.statusCode == 404) throw const HttpException('No release published yet');
       if (res.statusCode != 200) throw HttpException('GitHub answered ${res.statusCode}');
-      final m = jsonDecode(body) as Map<String, dynamic>;
+      // Bound the body in both size and time: the timeout above covers the
+      // headers only, so a slow or hostile endpoint could stream for ever —
+      // and the silent check at startup would simply never finish.
+      final buf = BytesBuilder(copy: false);
+      await for (final chunk in res.timeout(const Duration(seconds: 30))) {
+        buf.add(chunk);
+        if (buf.length > 2 * 1024 * 1024) throw const HttpException('Release information is unexpectedly large');
+      }
+      final body = utf8.decode(buf.takeBytes(), allowMalformed: true);
+      final decoded = jsonDecode(body);
+      if (decoded is! Map<String, dynamic>) throw const HttpException('Unexpected release information');
+      final m = decoded;
       final tag = (m['tag_name'] as String? ?? '').replaceFirst(RegExp('^v'), '');
       return UpdateInfo(
         version: tag,
@@ -92,7 +103,9 @@ class Updater {
         page: m['html_url'] as String? ?? kReleasePage,
         assets: [
           for (final a in (m['assets'] as List<dynamic>? ?? const []))
-            if (a is Map<String, dynamic>)
+            // Every field here is read defensively: a wrong type used to
+            // surface as a raw Dart TypeError in the UI.
+            if (a is Map<String, dynamic> && a['name'] is String && a['browser_download_url'] is String)
               ReleaseAsset(
                 a['name'] as String,
                 a['browser_download_url'] as String,
@@ -155,11 +168,27 @@ class Updater {
   static Future<File> download(ReleaseAsset asset, Directory dir,
       {void Function(double progress)? onProgress, bool Function()? cancelled}) async {
     await dir.create(recursive: true);
-    final dest = File(p.join(dir.path, asset.name));
-    // Already downloaded (e.g. the user had to allow installs first)?
+    // Without a digest there is nothing to check the bytes against, and this
+    // file is about to be handed to an installer. Refuse rather than run an
+    // unverified binary: a release asset with no digest, or a response that
+    // omitted it, used to be accepted silently while the UI said every
+    // download is SHA-256 checked.
+    if (asset.sha256 == null) {
+      throw const HttpException(
+          'This release does not publish a SHA-256 for the download, so it cannot be verified — install it manually from the releases page.');
+    }
+    if (!asset.url.startsWith('https://')) {
+      throw const HttpException('Refusing to download an update over an insecure connection');
+    }
+    // The name comes from the release response; never let it steer the path.
+    final dest = File(p.join(dir.path, p.basename(asset.name).replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_')));
+    // Already downloaded (e.g. the user had to allow installs first)? Only
+    // reuse it when the digest matches — a size match alone let anything
+    // planted at that path of the right length be installed.
     if (await dest.exists() && await dest.length() == asset.size) {
       final hex = (await sha256.bind(dest.openRead()).first).toString();
-      if (asset.sha256 == null || hex == asset.sha256) return dest;
+      if (hex == asset.sha256) return dest;
+      await dest.delete();
     }
     final part = File('${dest.path}.part');
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
@@ -186,7 +215,7 @@ class Updater {
       }
       hashInput.close();
       final hex = hasher.events.single.toString();
-      if (asset.sha256 != null && hex != asset.sha256) {
+      if (hex != asset.sha256) {
         await part.delete();
         throw const HttpException('The download is corrupted (SHA-256 mismatch) — try again');
       }

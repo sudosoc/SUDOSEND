@@ -1,4 +1,3 @@
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +7,7 @@ import 'package:wraith_core/util.dart';
 
 import '../app/scope.dart';
 import '../platform/desktop.dart';
+import '../state/file_presence.dart';
 import '../state/app_controller.dart';
 import '../state/history.dart';
 import 'glass.dart';
@@ -332,7 +332,7 @@ class _HistoryTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final outgoing = entry.direction == TransferDirection.outgoing;
-    final existing = entry.savedPaths.where((s) => File(s).existsSync()).toList();
+    final existing = entry.savedPaths.where(FilePresence.exists).toList();
     final when = MaterialLocalizations.of(context);
     final date = '${when.formatShortDate(entry.at)} · ${when.formatTimeOfDay(TimeOfDay.fromDateTime(entry.at))}';
     return Glass(
@@ -487,26 +487,32 @@ class _ProgressBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 9,
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.07),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: TweenAnimationBuilder<double>(
-          tween: Tween(end: value),
-          duration: const Duration(milliseconds: 220),
-          builder: (context, v, _) => FractionallySizedBox(
-            widthFactor: v.clamp(0.0, 1.0),
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                gradient: LinearGradient(colors: [color, AppColors.violet]),
-                boxShadow: context.reducedEffects
-                    ? const []
-                    : [BoxShadow(color: color.withValues(alpha: 0.6), blurRadius: 12, spreadRadius: -2)],
+    // A screen reader got nothing at all from this bar, so the progress of a
+    // transfer — the whole point of the screen — was unreadable.
+    return Semantics(
+      label: context.tr('progress'),
+      value: '${(value.clamp(0.0, 1.0) * 100).round()}%',
+      child: Container(
+        height: 9,
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.07),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(end: value),
+            duration: const Duration(milliseconds: 220),
+            builder: (context, v, _) => FractionallySizedBox(
+              widthFactor: v.clamp(0.0, 1.0),
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  gradient: LinearGradient(colors: [color, AppColors.violet]),
+                  boxShadow: context.reducedEffects
+                      ? const []
+                      : [BoxShadow(color: color.withValues(alpha: 0.6), blurRadius: 12, spreadRadius: -2)],
+                ),
               ),
             ),
           ),

@@ -443,6 +443,7 @@ const Map<String, Map<String, String>> featureStrings = {
     'exp_7d': '7 days',
     'exp_30d': '30 days',
     'trust_expired': 'Trust in {name} expired — verify it again next time',
+    'trust_expire_failed': 'Could not revoke expired trust in {name} — it is still trusted. Check storage and try again.',
     'dp_trust_now': 'Trust',
     'dp_trust_now_sub':
         'Only trust a device after comparing the 6-digit code or scanning its QR.',
@@ -562,6 +563,11 @@ const Map<String, Map<String, String>> featureStrings = {
     'rec_repaired': 'Repaired {n} item(s) after an interruption',
     'rec_healthy_sub':
         'Checked at every start: unfinished file moves are completed or rolled back, and damaged data files are restored from their backup.',
+    'rec_write_failed': 'Could not be saved to disk',
+    'trash_delete_failed': 'Could not delete {name} — it is still in the trash.',
+    'settings_reset_warning': 'Some settings could not be read and are back at their defaults — sharing features were switched off to be safe. Check Settings.',
+    'trust_store_warning': 'The trusted/blocked device list could not be read whole. Check it in Settings before accepting anything.',
+    'key_unsealed_warning': 'This device\'s key store refused to protect the identity key, so it was not saved. Your fingerprint will change when you restart.',
     'i_recovery':
         'Smart Recovery keeps your files safe when something goes wrong:\n\n• Every operation that moves files in more than one step (replacing a synced file, moving to the trash, restoring) is written to a journal first. If the app or device stops in the middle, the next start finishes it or rolls it back — the old copy is never lost.\n• SUDOSEND’s own data (settings, history, files index, devices, messages, outbox) is saved safely: a temporary file, the previous version kept as a backup, then a swap. A damaged file is restored from the backup automatically.\n• Interrupted transfers keep their partial data and continue where they stopped when the same device sends the file again.\n• Deleted files go to the trash first, so a mistake can be undone.\n\nEverything that was repaired is also written to the audit log.',
     'trash_title': 'Trash ({n} · {size})',
@@ -576,6 +582,8 @@ const Map<String, Map<String, String>> featureStrings = {
     'trash_restored': '{name} restored',
     'trash_empty': 'Empty trash',
     'trash_empty_confirm': 'Permanently delete everything in the trash?',
+    'trash_delete_confirm': 'Permanently delete {name}? This cannot be undone.',
+    'meta_unreadable': 'This file\'s details could not be read.',
     'rec_partials': 'Interrupted transfers',
     'rec_scanning': 'Looking…',
     'rec_partials_found': '{n} partial file(s) · {size}',
@@ -603,6 +611,7 @@ const Map<String, Map<String, String>> featureStrings = {
     'rs_get': 'Get',
     'rs_asked': 'Asked {name} to send it',
     'rs_refused': '{name} did not allow it',
+    'fetch_mismatch': 'The file that arrived is not the one that was asked for — check it before opening.',
     'f_remote_search': 'Search across devices',
     'f_remote_search_sub':
         'Trusted devices may search files received here and ask for a copy.',
@@ -1070,6 +1079,7 @@ const Map<String, Map<String, String>> featureStrings = {
     'exp_30d': '30 يوم',
     'trust_expired': 'الثقة في {name} خلصت — أكده تاني المرة الجاية',
     'dp_trust_now': 'وثّق',
+    'trust_expire_failed': 'مقدرش يسحب الثقة اللي خلصت من {name} — لسه موثّق. شوف المساحة وجرب تاني.',
     'dp_trust_now_sub':
         'وثّق الجهاز بس بعد ما تقارن كود الـ 6 أرقام أو تمسح الـ QR بتاعه.',
     'dp_rules': 'قواعد الأرشفة للجهاز ده',
@@ -1184,6 +1194,11 @@ const Map<String, Map<String, String>> featureStrings = {
     'rec_repaired': 'اتصلّح {n} حاجة بعد انقطاع',
     'rec_healthy_sub':
         'بيتراجع في كل تشغيل: أي نقل ملفات ما خلصش بيكمل أو بيرجع، وملفات البيانات اللي باظت بترجع من النسخة الاحتياطية.',
+    'rec_write_failed': 'مقدرش يتحفظ على القرص',
+    'trash_delete_failed': 'مقدرش يمسح {name} — لسه في السلة.',
+    'settings_reset_warning': 'بعض الإعدادات مقدرش يقراها ورجعت للوضع الافتراضي — وقفلت مزايا المشاركة للأمان. راجع الإعدادات.',
+    'trust_store_warning': 'قائمة الأجهزة الموثوقة/المحظورة مقدرش يقراها كاملة. راجعها في الإعدادات قبل ما تقبل أي حاجة.',
+    'key_unsealed_warning': 'مخزن المفاتيح في الجهاز ده رفض يحمي مفتاح الهوية، فما اتحفظش. البصمة هتتغير لما تقفل وتفتح تاني.',
     'i_recovery':
         'الاسترجاع الذكي بيحافظ على ملفاتك لو حصل أي مشكلة:\n\n• أي عملية بتنقل ملفات على أكتر من خطوة (استبدال ملف متزامن، النقل للسلة، الاسترجاع) بتتكتب في سجل الأول. لو التطبيق أو الجهاز وقف في النص، التشغيل اللي بعده بيكمّلها أو يرجّعها — النسخة القديمة عمرها ما بتضيع.\n• بيانات SUDOSEND نفسها (الإعدادات، السجل، فهرس الملفات، الأجهزة، الرسايل، الطابور) بتتحفظ بأمان: ملف مؤقت، والنسخة اللي قبلها بتفضل احتياطي، وبعدين بيتبدلوا. لو ملف باظ بيرجع من الاحتياطي لوحده.\n• النقل اللي اتقطع بيحتفظ باللي وصل، وبيكمّل من مكان ما وقف لما نفس الجهاز يبعت نفس الملف تاني.\n• الملفات اللي بتتمسح بتروح السلة الأول، فأي غلطة تقدر ترجّعها.\n\nكل حاجة اتصلحت بتتسجل كمان في سجل المراجعة.',
     'trash_title': 'السلة ({n} · {size})',
@@ -1197,6 +1212,8 @@ const Map<String, Map<String, String>> featureStrings = {
     'trash_restored': '{name} رجع',
     'trash_empty': 'فضّي السلة',
     'trash_empty_confirm': 'تمسح كل اللي في السلة نهائي؟',
+    'trash_delete_confirm': 'تمسح {name} نهائي؟ مفيش رجوع بعد كده.',
+    'meta_unreadable': 'مش قادر يقرا تفاصيل الملف ده.',
     'rec_partials': 'نقل اتقطع',
     'rec_scanning': 'بندوّر…',
     'rec_partials_found': '{n} ملف ناقص · {size}',
@@ -1222,6 +1239,7 @@ const Map<String, Map<String, String>> featureStrings = {
     'rs_get': 'هاته',
     'rs_asked': 'طلبنا من {name} يبعته',
     'rs_refused': '{name} ما سمحش',
+    'fetch_mismatch': 'الملف اللي وصل مش اللي اتطلب — راجعه قبل ما تفتحه.',
     'f_remote_search': 'البحث في كل الأجهزة',
     'f_remote_search_sub':
         'الأجهزة الموثوقة تقدر تدوّر في الملفات اللي وصلتك هنا وتطلب نسخة.',

@@ -17,9 +17,14 @@ Future<void> showReceiptDialog(BuildContext context, AppController controller, D
       child: FutureBuilder<bool>(
         future: receipt.verifySignature(),
         builder: (ctx, snap) {
-          final valid = snap.data;
+          // A verification that *threw* used to leave `snap.data` null for
+          // ever, which read as "still loading" — and the badge fell through
+          // to the green check. An error now fails closed, like a bad
+          // signature.
+          final failed = snap.hasError || (snap.connectionState == ConnectionState.done && snap.data == null);
+          final bool? valid = failed ? false : snap.data;
           final d = receipt.data;
-          final files = ((d['files'] as List?) ?? const []).cast<Map<String, dynamic>>();
+          final files = ((d['files'] as List?) ?? const []).whereType<Map<String, dynamic>>().toList();
           final sender = (d['sender'] as Map?) ?? const {};
           final receiver = (d['receiver'] as Map?) ?? const {};
           final color = valid == null ? AppColors.muted : (valid ? AppColors.mint : AppColors.danger);
@@ -29,7 +34,12 @@ Future<void> showReceiptDialog(BuildContext context, AppController controller, D
             children: [
               Row(
                 children: [
-                  IconBadge(icon: valid == false ? Icons.gpp_bad_rounded : Icons.verified_rounded, color: color, size: 46),
+                  IconBadge(
+                      icon: valid == null
+                          ? Icons.hourglass_empty_rounded
+                          : (valid ? Icons.verified_rounded : Icons.gpp_bad_rounded),
+                      color: color,
+                      size: 46),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -48,8 +58,8 @@ Future<void> showReceiptDialog(BuildContext context, AppController controller, D
                 ],
               ),
               const SizedBox(height: 14),
-              _kv(context, context.tr('receipt_from'), '${sender['name']}', '${sender['fingerprint']}'),
-              _kv(context, context.tr('receipt_to'), '${receiver['name']}', receipt.signerFingerprint),
+              _kv(context, context.tr('receipt_from'), (sender['name'] as String?) ?? '?', (sender['fingerprint'] as String?) ?? '?'),
+              _kv(context, context.tr('receipt_to'), (receiver['name'] as String?) ?? '?', receipt.signerFingerprint),
               _kv(context, context.tr('receipt_when'), '${d['completed']}', null),
               const SizedBox(height: 8),
               ConstrainedBox(
@@ -64,7 +74,7 @@ Future<void> showReceiptDialog(BuildContext context, AppController controller, D
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('${f['name']} · ${formatBytes(f['size'] as int)}',
+                              Text('${(f['name'] as String?) ?? '?'} · ${formatBytes((f['size'] as num?)?.toInt() ?? 0)}',
                                   overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
                               Text('SHA-256 ${f['sha256']}',
                                   textDirection: TextDirection.ltr,

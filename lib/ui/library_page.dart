@@ -6,6 +6,7 @@ import 'package:wraith_core/organize.dart';
 import 'package:wraith_core/util.dart';
 
 import '../app/scope.dart';
+import '../state/file_presence.dart';
 import '../state/app_controller.dart';
 import '../state/library.dart';
 import 'dashboard_page.dart';
@@ -448,7 +449,7 @@ class FileTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cat = item.category;
-    final missing = !File(item.path).existsSync();
+    final missing = !FilePresence.exists(item.path);
     final isDup = item.duplicateOf != null;
     Widget leading = IconBadge(icon: categoryIcon(cat), color: categoryColor(cat), size: 44);
     if (cat == FileCategory.pictures && !missing && const {'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp'}.contains(item.extension)) {

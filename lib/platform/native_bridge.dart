@@ -201,8 +201,23 @@ class NativeBridge {
 
   Future<void> cancelNotification(String id) => _invoke<bool>('cancelNotification', {'id': id});
 
-  Future<bool> requestPermission(String name) async =>
-      (await _invoke<bool>('requestPermission', {'name': name})) ?? true;
+  /// Asks for a runtime permission. Returns true **only** on an explicit
+  /// grant from the platform.
+  ///
+  /// This used to return true whenever the call failed — a missing channel, a
+  /// PlatformException, or a real denial that surfaced as an error — so every
+  /// caller gating the camera, notifications or nearby-devices on it got a
+  /// green light it had not been given. On a platform with no native side at
+  /// all (iOS, where `available` is false) it reported every permission as
+  /// granted without asking anyone.
+  Future<bool> requestPermission(String name) async {
+    if (!available) return false;
+    try {
+      return (await _channel.invokeMethod<bool>('requestPermission', {'name': name})) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<bool> openFile(String path) async => (await _invoke<bool>('openFile', {'path': path})) ?? false;
   Future<bool> openUrl(String url) async => (await _invoke<bool>('openUrl', {'url': url})) ?? false;

@@ -14,6 +14,7 @@ import 'package:wraith_core/identity.dart';
 import 'package:wraith_core/models.dart';
 import 'package:wraith_core/organize.dart';
 import 'package:wraith_core/pairing.dart';
+import 'package:wraith_core/risk.dart';
 import 'package:wraith_core/receipt.dart';
 import 'package:wraith_core/transfer.dart';
 import 'package:wraith_core/util.dart';
@@ -30,6 +31,7 @@ Usage:
   sudosend send <file|folder>... --to <device|ip[:port]>
   sudosend send --text "message" --to <device|ip[:port]>
   sudosend receive [--dir PATH] [--yes] [--trust] [--once] [--qr] [--organize]
+                   [--log PATH]   append a JSON Lines audit record per event
   sudosend devices [--wait SECONDS]
   sudosend id [--name NEW_NAME]
   sudosend verify <receipt.json>
@@ -69,18 +71,41 @@ Receive options:
 Exit codes: 0 ok · 1 failed · 2 usage · 3 declined/not found · 130 interrupted
 ''';
 
+/// Raised for a usage error so `main` can exit 2 with a clear message.
+class _UsageError implements Exception {
+  const _UsageError(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
 class _Args {
   _Args(List<String> raw) {
     for (var i = 0; i < raw.length; i++) {
       final a = raw[i];
       if (a.startsWith('--')) {
         final eq = a.indexOf('=');
+        final name = eq > 0 ? a.substring(2, eq) : a.substring(2);
+        // Unknown options used to be accepted silently as flags, which turned
+        // a typo into a dropped protection: `--pin` with its value forgotten
+        // published an unprotected share while the CLI still printed "PIN
+        // protected", `--onces` silently disabled a self-destructing link,
+        // and `--ye` left `receive` waiting on stdin for ever in a cron job.
+        if (!_valued.contains(name) && !_flags.contains(name)) {
+          throw _UsageError('Unknown option --$name');
+        }
         if (eq > 0) {
-          options[a.substring(2, eq)] = a.substring(eq + 1);
-        } else if (_valued.contains(a.substring(2)) && i + 1 < raw.length) {
-          options[a.substring(2)] = raw[++i];
+          if (!_valued.contains(name)) throw _UsageError('--$name does not take a value');
+          options[name] = a.substring(eq + 1);
+        } else if (_valued.contains(name)) {
+          // A value option must actually get one, and not swallow the next
+          // flag as its value.
+          if (i + 1 >= raw.length || raw[i + 1].startsWith('--')) {
+            throw _UsageError('--$name needs a value');
+          }
+          options[name] = raw[++i];
         } else {
-          flags.add(a.substring(2));
+          flags.add(name);
         }
       } else if (a == '-h') {
         flags.add('help');
@@ -88,9 +113,27 @@ class _Args {
         positional.add(a);
       }
     }
+    // Values that silently fell back to a default when unparseable, each of
+    // which weakened something the user asked for.
+    for (final k in const ['max', 'minutes', 'limit', 'seconds', 'wait']) {
+      final v = options[k];
+      if (v == null) continue;
+      final n = int.tryParse(v);
+      if (n == null || n < 0) throw _UsageError('--$k needs a whole number, got "$v"');
+    }
+    for (final k in const ['dir', 'pin', 'name', 'to', 'receipts', 'log']) {
+      if (options.containsKey(k) && options[k]!.trim().isEmpty) {
+        throw _UsageError('--$k cannot be empty');
+      }
+    }
+    final pin = options['pin'];
+    if (pin != null && !RegExp(r'^[0-9]{4,12}$').hasMatch(pin)) {
+      throw const _UsageError('--pin must be 4 to 12 digits');
+    }
   }
 
-  static const _valued = {'to', 'dir', 'text', 'wait', 'name', 'receipts', 'pin', 'max', 'minutes', 'limit', 'seconds'};
+  static const _valued = {'to', 'dir', 'text', 'wait', 'name', 'receipts', 'pin', 'max', 'minutes', 'limit', 'seconds', 'log'};
+  static const _flags = {'help', 'once', 'organize', 'qr', 'trust', 'upload', 'version', 'yes'};
   final List<String> positional = [];
   final Map<String, String> options = {};
   final Set<String> flags = {};
@@ -120,7 +163,15 @@ Directory _defaultInbox() {
 }
 
 Future<void> main(List<String> raw) async {
-  final args = _Args(raw);
+  final _Args args;
+  try {
+    args = _Args(raw);
+  } on _UsageError catch (e) {
+    stderr.writeln(_red('error: ${e.message}'));
+    stderr.writeln('Run `sudosend --help` for usage.');
+    await stdout.flush();
+    exit(2);
+  }
   int code;
   try {
     code = await _run(args);
@@ -524,19 +575,30 @@ Future<int> _verify(List<String> paths) async {
   var allOk = true;
   for (final path in paths) {
     try {
-      final receipt = DeliveryReceipt.parse(await File(path).readAsString());
+      // A receipt is an untrusted document — that is the whole point of this
+      // command — and it can legitimately verify while carrying hostile
+      // strings. Everything taken out of it is run through `_plain` before
+      // being printed: escape sequences in a device or file name could
+      // otherwise erase and rewrite the lines above, including a neighbouring
+      // file's "✖ INVALID" verdict in a `sudosend verify *.json` run.
+      final raw = await File(path).readAsString();
+      if (raw.length > 4 * 1024 * 1024) throw const WraithException('Receipt is unexpectedly large');
+      final receipt = DeliveryReceipt.parse(raw);
       final ok = await receipt.verifySignature();
       final d = receipt.data;
-      final files = (d['files'] as List).cast<Map<String, dynamic>>();
-      stdout.writeln('${ok ? _green('✔ VALID') : _red('✖ INVALID')}  $path');
-      stdout.writeln('  from     ${(d['sender'] as Map)['name']}  ${_dim(groupFingerprint(((d['sender'] as Map)['fingerprint']) as String, groups: 4))}');
-      stdout.writeln('  to       ${(d['receiver'] as Map)['name']}  ${_dim(groupFingerprint(receipt.signerFingerprint, groups: 4))} (signer)');
-      stdout.writeln('  when     ${d['completed']}');
+      final files = (d['files'] as List?)?.whereType<Map<String, dynamic>>().toList() ?? const [];
+      final sender = (d['sender'] as Map?) ?? const {};
+      final receiver = (d['receiver'] as Map?) ?? const {};
+      stdout.writeln('${ok ? _green('✔ VALID') : _red('✖ INVALID')}  ${_plain(path)}');
+      stdout.writeln('  from     ${_plain('${sender['name']}')}  ${_dim(_plain('${sender['fingerprint']}'))}');
+      stdout.writeln('  to       ${_plain('${receiver['name']}')}  ${_dim(groupFingerprint(receipt.signerFingerprint, groups: 4))} (signer)');
+      stdout.writeln('  when     ${_plain('${d['completed']}')}');
       for (final f in files.take(20)) {
-        stdout.writeln('  ${f['sha256']}  ${formatBytes(f['size'] as int).padLeft(9)}  ${f['name']}');
+        stdout.writeln('  ${_plain('${f['sha256']}')}  '
+            '${formatBytes((f['size'] as num?)?.toInt() ?? 0).padLeft(9)}  ${_plain('${f['name']}')}');
       }
       if (files.length > 20) stdout.writeln('  … ${files.length - 20} more');
-      if (d['text_sha256'] != null) stdout.writeln('  text sha256 ${d['text_sha256']}');
+      if (d['text_sha256'] != null) stdout.writeln('  text sha256 ${_plain('${d['text_sha256']}')}');
       allOk &= ok;
     } catch (e) {
       stderr.writeln(_red('✖ $path: ${describeError(e)}'));
@@ -574,6 +636,20 @@ Future<int> _receive(DeviceIdentity identity, TrustStore trust, _Args args) asyn
   final once = args.flags.contains('once');
   final organize = args.flags.contains('organize');
   final finished = Completer<int>();
+  // The app keeps an audit log; the CLI had none, which is the side more
+  // likely to be left running unattended on a server. One JSON object per
+  // line, so it can be tailed straight into a SIEM.
+  final logPath = args.options['log'];
+  void log(String event, Map<String, Object?> fields) {
+    if (logPath == null) return;
+    try {
+      File(logPath).writeAsStringSync(
+        '${jsonEncode({'at': DateTime.now().toIso8601String(), 'event': event, ...fields})}\n',
+        mode: FileMode.append,
+        flush: true,
+      );
+    } catch (_) {}
+  }
 
   late final TransferEngine engine;
   engine = TransferEngine(
@@ -582,10 +658,10 @@ Future<int> _receive(DeviceIdentity identity, TrustStore trust, _Args args) asyn
     saveDir: () async => dir,
     onIncoming: (request) {
       stdout.writeln();
-      stdout.writeln('${_cyan('⇣ ${request.peerName}')} (${request.peerPlatform})  '
+      stdout.writeln('${_cyan('⇣ ${_plain(request.peerName, max: 60)}')} (${_plain(request.peerPlatform, max: 16)})  '
           '${_dim(groupFingerprint(request.fingerprint, groups: 4))}');
       if (request.syncInvite != null) {
-        stdout.writeln('  folder sync invite: ${request.syncInvite!.name}');
+        stdout.writeln('  folder sync invite: ${_plain(request.syncInvite!.name, max: 80)}');
         stdout.writeln(_dim('  (folder sync is set up in the SUDOSEND app)'));
       } else if (request.text != null) {
         stdout.writeln('  text, ${request.text!.length} chars');
@@ -602,13 +678,41 @@ Future<int> _receive(DeviceIdentity identity, TrustStore trust, _Args args) asyn
         stdout.writeln('  verification code: ${_yellow(formatSas(request.sas))}  '
             '${_dim('(must match the sender)')}');
       }
+      // The same risk assessment the app shows. The CLI used to print a name
+      // and a size and nothing else, so `invoice.pdf.exe` looked ordinary.
+      for (final f in request.files) {
+        final risk = assessRisk(f.name);
+        if (risk.level == RiskLevel.none) continue;
+        final label = risk.level == RiskLevel.danger ? _red('  ! DANGER') : _yellow('  ! caution');
+        stdout.writeln('$label  ${_plain(f.name, max: 80)}  ${_dim('(${risk.reason})')}');
+        log('risky_file', {
+          'device': request.peerName,
+          'fingerprint': request.fingerprint,
+          'file': f.name,
+          'level': risk.level.name,
+          'reason': risk.reason,
+        });
+      }
+      log('request', {
+        'device': request.peerName,
+        'fingerprint': request.fingerprint,
+        'address': request.peerAddress,
+        'trusted': request.trusted,
+        'files': request.files.length,
+        'bytes': request.totalBytes,
+      });
       if (autoAccept) {
         request.respond(true, trust: autoTrust);
         return;
       }
-      stdout.write('  accept? [y/N/t=trust/b=block] ');
-      unawaited(_nextLine().then((line) {
-        final answer = line.trim().toLowerCase();
+      // Prompts are answered one at a time. Up to three can be open at once
+      // (PROTOCOL.md §8), and every one of them used to attach its own
+      // listener to the same broadcast stdin stream — so a single typed `y`
+      // completed *all* of them, accepting a device the user never looked at,
+      // and a timed-out prompt's listener could swallow the answer meant for
+      // the next request.
+      unawaited(_ask('  accept? [y/N/t=trust/b=block] ', request).then((answer) {
+        if (!request.isPending) return;
         final yes = answer == 'y' || answer == 'yes' || answer == 't';
         request.respond(yes, trust: answer == 't' || autoTrust, block: answer == 'b');
         if (!yes) {
@@ -617,7 +721,10 @@ Future<int> _receive(DeviceIdentity identity, TrustStore trust, _Args args) asyn
         }
       }));
     },
-    onRejected: (address, reason) => stderr.writeln(_dim('  refused $address ($reason)')),
+    onRejected: (address, reason) {
+      stderr.writeln(_dim('  refused $address ($reason)'));
+      log('connection_rejected', {'address': address, 'reason': reason});
+    },
     autoAccept: (request) => request.trusted,
     onJob: (job) {
       final progress = _ProgressPrinter(job);
@@ -639,8 +746,21 @@ Future<int> _receive(DeviceIdentity identity, TrustStore trust, _Args args) asyn
             stdout.writeln(_green('✔ ${job.verifiedFiles} file(s) verified → ${dir.path}'));
           }
           await _saveReceipt(job, args.options['receipts']);
+          log('transfer_done', {
+            'device': job.peerName,
+            'fingerprint': job.peerFingerprint,
+            'files': job.verifiedFiles,
+            'bytes': job.totalBytes,
+            'saved': job.savedPaths,
+          });
         } else {
           stdout.writeln(_red('✖ ${job.error ?? job.status.name}'));
+          log('transfer_failed', {
+            'device': job.peerName,
+            'fingerprint': job.peerFingerprint,
+            'status': job.status.name,
+            'error': job.error,
+          });
         }
         if (once && !finished.isCompleted) finished.complete(job.status == TransferStatus.done ? 0 : 1);
       });
@@ -687,7 +807,37 @@ Future<int> _receive(DeviceIdentity identity, TrustStore trust, _Args args) asyn
 
 final Stream<String> _stdinLines = stdin.transform(utf8.decoder).transform(const LineSplitter()).asBroadcastStream();
 
+/// Strips anything that can move the cursor, clear a line or flip text
+/// direction, and caps the length, before an untrusted string is printed to
+/// a terminal.
+String _plain(String s, {int max = 300}) {
+  final clean = s
+      .replaceAll(RegExp(r'[\x00-\x1F\x7F]'), ' ')
+      .replaceAll(RegExp(r'[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]'), '');
+  return clean.length > max ? '${clean.substring(0, max)}…' : clean;
+}
+
 Future<String> _nextLine() => _stdinLines.first.catchError((Object _) => '');
+
+/// Serialises interactive prompts: one question is on screen at a time, and
+/// the answer belongs to that question only. A request that stops being
+/// pending while it waits (it timed out, or the peer gave up) is skipped
+/// without consuming a line.
+Future<void> _promptQueue = Future<void>.value();
+
+Future<String> _ask(String prompt, IncomingRequest request) {
+  final result = Completer<String>();
+  _promptQueue = _promptQueue.then((_) async {
+    if (!request.isPending) {
+      result.complete('');
+      return;
+    }
+    stdout.write(prompt);
+    final line = await _nextLine();
+    result.complete(line.trim().toLowerCase());
+  });
+  return result.future;
+}
 
 Future<List<InternetAddress>> _localAddresses() async {
   try {

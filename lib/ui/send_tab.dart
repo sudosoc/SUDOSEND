@@ -72,7 +72,7 @@ class _SendTabState extends State<SendTab> {
       return RefreshIndicator(
         onRefresh: controller.rescan,
         color: AppColors.cyan,
-        backgroundColor: const Color(0xFF151B36),
+        backgroundColor: AppColors.surfaceHi,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
@@ -423,7 +423,10 @@ class _FilesCard extends StatelessWidget {
       } catch (_) {}
     }
     if (!context.mounted) return;
+    // Disposed in the `finally` below, so repeated opens do not leak a
+    // controller (and up to 64 KB of text) each time.
     final field = TextEditingController(text: initial);
+    try {
     final result = await showDialog<String>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.5),
@@ -471,6 +474,9 @@ class _FilesCard extends StatelessWidget {
       ),
     );
     if (result != null) controller.setText(result);
+    } finally {
+      field.dispose();
+    }
   }
 }
 
@@ -801,6 +807,7 @@ class _DevicesSectionState extends State<_DevicesSection> {
   Future<void> _sendToTarget(BuildContext context) async {
     final text = TextEditingController();
     String? error;
+    try {
     await showDialog<void>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.5),
@@ -853,8 +860,11 @@ class _DevicesSectionState extends State<_DevicesSection> {
                       expand: true,
                       onPressed: () async {
                         final result = await controller.sendToTarget(text.text);
+                        // Both branches need the guard: the dialog can be
+                        // dismissed while the address is being resolved.
+                        if (!ctx.mounted) return;
                         if (result == null) {
-                          if (ctx.mounted) Navigator.pop(ctx);
+                          Navigator.pop(ctx);
                         } else {
                           setState(() => error = result);
                         }
@@ -868,6 +878,9 @@ class _DevicesSectionState extends State<_DevicesSection> {
         ),
       ),
     );
+    } finally {
+      text.dispose();
+    }
   }
 }
 

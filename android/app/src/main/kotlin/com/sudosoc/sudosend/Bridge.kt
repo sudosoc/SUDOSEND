@@ -225,6 +225,7 @@ object Bridge {
     private fun installApk(path: String): String {
         val file = File(path)
         if (!file.exists()) return "error"
+        if (isPrivateData(file)) return "error"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !app.packageManager.canRequestPackageInstalls()) {
             return try {
                 app.startActivity(
@@ -249,9 +250,26 @@ object Bridge {
         }
     }
 
+    /**
+     * True when [file] sits inside the app's private data directory, which is
+     * where the device identity and the trust store live. Nothing in there
+     * may ever be handed to another app through a content URI, whatever path
+     * the Dart side passed down.
+     */
+    private fun isPrivateData(file: File): Boolean = try {
+        val canonical = file.canonicalPath
+        val roots = listOfNotNull(app.filesDir, app.dataDir, app.noBackupFilesDir)
+        roots.any { canonical.startsWith(it.canonicalPath + File.separator) } &&
+            !canonical.startsWith(File(app.filesDir, "shared").canonicalPath + File.separator) &&
+            !canonical.startsWith(app.cacheDir.canonicalPath + File.separator)
+    } catch (e: Exception) {
+        true
+    }
+
     private fun openFile(path: String): Boolean {
         val file = File(path)
         if (!file.exists()) return false
+        if (isPrivateData(file)) return false
         val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", file)
         val ext = MimeTypeMap.getFileExtensionFromUrl(file.name).lowercase()
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"

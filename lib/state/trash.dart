@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'dart:convert';
 import 'dart:io';
 
@@ -53,8 +54,19 @@ class TrashStore {
 
   int get totalBytes => items.fold(0, (a, i) => a + i.size);
 
+  static int _seq = 0;
+  static final Random _rng = Random.secure();
+
   Future<TrashItem> put(String path, Directory inbox) async {
-    final id = '${DateTime.now().microsecondsSinceEpoch}';
+    // A millisecond timestamp alone collided on Windows (1–15 ms clock
+    // granularity): deleting several files at once produced the same id, so
+    // two files with the same basename moved to the same path and the second
+    // silently overwrote the first — a file the user was told was
+    // recoverable was simply gone.
+    var id = '${DateTime.now().microsecondsSinceEpoch}-${_seq++}-${_rng.nextInt(1 << 20)}';
+    while (Directory(p.join(inbox.path, '.sudosend-trash', id)).existsSync()) {
+      id = '${DateTime.now().microsecondsSinceEpoch}-${_seq++}-${_rng.nextInt(1 << 20)}';
+    }
     final stored = p.join(inbox.path, '.sudosend-trash', id, p.basename(path));
     final size = await File(path).length();
     final op = journal.begin('move', {'from': path, 'to': stored});
@@ -84,14 +96,21 @@ class TrashStore {
     return target;
   }
 
-  Future<void> delete(TrashItem item) async {
+  /// Deletes one item for good. Returns false when the file could not be
+  /// removed, in which case the item is kept so the bytes on disk are still
+  /// accounted for — dropping it regardless left orphaned data in
+  /// `.sudosend-trash` with nothing in the UI referring to it.
+  Future<bool> delete(TrashItem item) async {
     try {
       final f = File(item.stored);
       if (await f.exists()) await f.delete();
-    } catch (_) {}
+    } catch (_) {
+      return false;
+    }
     await _dropDir(item);
     items.remove(item);
     await save();
+    return true;
   }
 
   /// Removes items older than [days]. Returns how many.
@@ -117,5 +136,11 @@ class TrashStore {
     } catch (_) {}
   }
 
-  Future<void> save() => SafeFile.write(_file, jsonEncode([for (final i in items) i.toJson()]));
+  /// A failed save is recorded in [SafeFile.failed] rather than thrown at
+  /// callers in the middle of a trash/restore step.
+  Future<void> save() async {
+    try {
+      await SafeFile.write(_file, jsonEncode([for (final i in items) i.toJson()]));
+    } catch (_) {}
+  }
 }

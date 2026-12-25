@@ -37,9 +37,22 @@ class _DashboardPageState extends State<DashboardPage> {
 
   AppController get c => widget.controller;
 
-  Stats _stats() => Stats(c.history.entries, c.library.items,
-      nameOf: (HistoryEntry e) =>
-          c.displayName(e.fingerprint ?? '', e.peerName));
+  bool _exporting = false;
+  Stats? _cached;
+  int _cachedFor = -1;
+
+  /// Rebuilt only when the underlying data actually changed in size, rather
+  /// than on every notifier tick: with 20 000 indexed files, reconstructing
+  /// Stats seven times a second made this screen unusable during a transfer.
+  Stats _stats() {
+    final key = Object.hash(c.history.entries.length, c.library.items.length);
+    final hit = _cached;
+    if (hit != null && _cachedFor == key) return hit;
+    _cachedFor = key;
+    return _cached = Stats(c.history.entries, c.library.items,
+        nameOf: (HistoryEntry e) =>
+            c.displayName(e.fingerprint ?? '', e.peerName));
+  }
 
   @override
   void initState() {
@@ -59,6 +72,13 @@ class _DashboardPageState extends State<DashboardPage> {
               listenable: c,
               builder: (context, _) {
                 final st = _stats();
+                // Hoisted out of the bar loops below. `topSenders()` and
+                // `topCategories()` are uncached full scans of the history
+                // and the library, and they were called once per bar *and*
+                // again inside each bar's `fraction` — on a tab that rebuilds
+                // at the transfer progress rate.
+                final senders = st.topSenders();
+                final categories = st.topCategories();
                 final dups = c.library.duplicateGroups();
                 final wasted = dups.fold<int>(
                     0, (a, g) => a + g.first.size * (g.length - 1));
@@ -169,13 +189,13 @@ class _DashboardPageState extends State<DashboardPage> {
                               const SizedBox(height: 22),
                               SectionTitle(context.tr('dash_top_senders')),
                               Glass(
-                                child: st.topSenders().isEmpty
+                                child: senders.isEmpty
                                     ? Text(context.tr('dash_nothing'),
                                         style: const TextStyle(
                                             color: AppColors.muted))
                                     : Column(
                                         children: [
-                                          for (final s in st.topSenders())
+                                          for (final s in senders)
                                             _BarRow(
                                               icon: Icons.devices_rounded,
                                               color: AppColors.cyan,
@@ -183,8 +203,7 @@ class _DashboardPageState extends State<DashboardPage> {
                                               value:
                                                   '${s.$2} · ${formatBytes(s.$3)}',
                                               fraction: s.$3 /
-                                                  math.max(1,
-                                                      st.topSenders().first.$3),
+                                                  math.max(1, senders.first.$3),
                                             ),
                                         ],
                                       ),
@@ -192,13 +211,13 @@ class _DashboardPageState extends State<DashboardPage> {
                               const SizedBox(height: 22),
                               SectionTitle(context.tr('dash_categories')),
                               Glass(
-                                child: st.topCategories().isEmpty
+                                child: categories.isEmpty
                                     ? Text(context.tr('dash_nothing'),
                                         style: const TextStyle(
                                             color: AppColors.muted))
                                     : Column(
                                         children: [
-                                          for (final s in st.topCategories())
+                                          for (final s in categories)
                                             _BarRow(
                                               icon: categoryIcon(s.$1),
                                               color: categoryColor(s.$1),
@@ -207,12 +226,7 @@ class _DashboardPageState extends State<DashboardPage> {
                                               value:
                                                   '${s.$2} · ${formatBytes(s.$3)}',
                                               fraction: s.$3 /
-                                                  math.max(
-                                                      1,
-                                                      st
-                                                          .topCategories()
-                                                          .first
-                                                          .$3),
+                                                  math.max(1, categories.first.$3),
                                             ),
                                         ],
                                       ),
@@ -279,11 +293,23 @@ class _DashboardPageState extends State<DashboardPage> {
                                         _export(context, 'json', st),
                                   ),
                                   GhostButton(
-                                    label: 'PDF',
+                                    label: _exporting ? context.tr('working') : 'PDF',
                                     icon: Icons.picture_as_pdf_rounded,
                                     color: AppColors.pink,
-                                    onPressed: () =>
-                                        _export(context, 'pdf', st),
+                                    // Rendering the report (two fonts, up to
+                                    // 500 table rows) runs on the UI isolate,
+                                    // so the button shows that it is busy and
+                                    // a second tap cannot start a second one.
+                                    onPressed: _exporting
+                                        ? null
+                                        : () async {
+                                            setState(() => _exporting = true);
+                                            try {
+                                              await _export(context, 'pdf', st);
+                                            } finally {
+                                              if (mounted) setState(() => _exporting = false);
+                                            }
+                                          },
                                   ),
                                   GhostButton(
                                     label: context.tr('audit_title'),

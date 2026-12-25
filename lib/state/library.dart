@@ -170,6 +170,16 @@ class LibraryStore {
   LibraryItem? add(LibraryItem item) {
     final twin = sameContent(item.sha256, except: item.path).firstOrNull;
     if (twin != null) item.duplicateOf = twin.path;
+    // Drop the superseded entry from the hash index too. It used to be
+    // removed from `items` only, so re-indexing the same path (receiving over
+    // a file, a restore, tapping Scan twice) left a ghost behind: the
+    // dashboard then reported a two-copy duplicate group for a file that
+    // exists once, and acting on it deleted the only copy.
+    final previous = items.where((i) => i.path == item.path).toList();
+    for (final old in previous) {
+      _byHash[old.sha256]?.removeWhere((i) => i.path == old.path);
+      if (_byHash[old.sha256]?.isEmpty ?? false) _byHash.remove(old.sha256);
+    }
     items.removeWhere((i) => i.path == item.path);
     items.insert(0, item);
     (_byHash[item.sha256] ??= []).add(item);
