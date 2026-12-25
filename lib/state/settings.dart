@@ -266,12 +266,47 @@ class SettingsController extends ChangeNotifier {
 
   bool get rtl => lang == 'ar';
 
+  /// True when the saved settings could not be read whole, so some values on
+  /// screen are defaults rather than what the user chose.
+  bool loadIncomplete = false;
+
+  /// Readers that cannot throw.
+  ///
+  /// Every field used to be read as `(m['k'] as bool?) ?? field` inside one
+  /// big `try`, so a single wrong-typed key — a hand edit, a downgrade from a
+  /// newer on-disk format, a partially recovered `.bak` — threw at that line
+  /// and left *every field after it* at its default. The defaults are the
+  /// permissive ones (browser share, remote search, chat, ring and speed test
+  /// are all on), so corruption silently widened what the device allows.
+  bool _boolOf(Map<String, dynamic> m, String k, bool fallback) {
+    final v = m[k];
+    if (v is bool) return v;
+    if (v != null) loadIncomplete = true;
+    return fallback;
+  }
+
+  int _intOf(Map<String, dynamic> m, String k, int fallback) {
+    final v = m[k];
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    if (v != null) loadIncomplete = true;
+    return fallback;
+  }
+
+  String _strOf(Map<String, dynamic> m, String k, String fallback) {
+    final v = m[k];
+    if (v is String) return v;
+    if (v != null) loadIncomplete = true;
+    return fallback;
+  }
+
   Future<void> load(Directory dir) async {
     _file = File(p.join(dir.path, 'settings.json'));
+    loadIncomplete = false;
     try {
       final m = await SafeFile.readJson(_file!, (j) => j as Map<String, dynamic>);
       if (m != null) {
-        language = (m['language'] as String?) ?? language;
+        language = _strOf(m, 'language', language);
         final savedEffects = m['effects'] as String?;
         if (savedEffects == 'full' || savedEffects == 'balanced' || savedEffects == 'lite') {
           effects = savedEffects!;
@@ -280,43 +315,43 @@ class SettingsController extends ChangeNotifier {
           effects = 'lite';
           _effectsSaved = true;
         }
-        clipboardSync = (m['clipboardSync'] as bool?) ?? clipboardSync;
-        uploadLimit = (m['uploadLimit'] as int?) ?? uploadLimit;
-        hotFolders = (m['hotFolders'] as bool?) ?? hotFolders;
-        allowRing = (m['allowRing'] as bool?) ?? allowRing;
-        autoAcceptTrusted = (m['autoAcceptTrusted'] as bool?) ?? autoAcceptTrusted;
-        stealth = (m['stealth'] as bool?) ?? stealth;
-        backgroundReceive = (m['backgroundReceive'] as bool?) ?? backgroundReceive;
-        notifications = (m['notifications'] as bool?) ?? notifications;
-        autoCopyText = (m['autoCopyText'] as bool?) ?? autoCopyText;
-        senderFolders = (m['senderFolders'] as bool?) ?? senderFolders;
+        clipboardSync = _boolOf(m, 'clipboardSync', clipboardSync);
+        uploadLimit = _intOf(m, 'uploadLimit', uploadLimit);
+        hotFolders = _boolOf(m, 'hotFolders', hotFolders);
+        allowRing = _boolOf(m, 'allowRing', allowRing);
+        autoAcceptTrusted = _boolOf(m, 'autoAcceptTrusted', autoAcceptTrusted);
+        stealth = _boolOf(m, 'stealth', stealth);
+        backgroundReceive = _boolOf(m, 'backgroundReceive', backgroundReceive);
+        notifications = _boolOf(m, 'notifications', notifications);
+        autoCopyText = _boolOf(m, 'autoCopyText', autoCopyText);
+        senderFolders = _boolOf(m, 'senderFolders', senderFolders);
         saveDir = m['saveDir'] as String?;
-        compression = (m['compression'] as bool?) ?? compression;
-        previewsSend = (m['previewsSend'] as bool?) ?? previewsSend;
-        previewsShow = (m['previewsShow'] as bool?) ?? previewsShow;
-        chat = (m['chat'] as bool?) ?? chat;
-        folderSync = (m['folderSync'] as bool?) ?? folderSync;
-        allowSpeedTest = (m['allowSpeedTest'] as bool?) ?? allowSpeedTest;
-        webShare = (m['webShare'] as bool?) ?? webShare;
-        offlineQueue = (m['offlineQueue'] as bool?) ?? offlineQueue;
-        organize = (m['organize'] as bool?) ?? organize;
-        organizeByDevice = (m['organizeByDevice'] as bool?) ?? organizeByDevice;
-        organizeByType = (m['organizeByType'] as bool?) ?? organizeByType;
-        organizeByDate = (m['organizeByDate'] as bool?) ?? organizeByDate;
+        compression = _boolOf(m, 'compression', compression);
+        previewsSend = _boolOf(m, 'previewsSend', previewsSend);
+        previewsShow = _boolOf(m, 'previewsShow', previewsShow);
+        chat = _boolOf(m, 'chat', chat);
+        folderSync = _boolOf(m, 'folderSync', folderSync);
+        allowSpeedTest = _boolOf(m, 'allowSpeedTest', allowSpeedTest);
+        webShare = _boolOf(m, 'webShare', webShare);
+        offlineQueue = _boolOf(m, 'offlineQueue', offlineQueue);
+        organize = _boolOf(m, 'organize', organize);
+        organizeByDevice = _boolOf(m, 'organizeByDevice', organizeByDevice);
+        organizeByType = _boolOf(m, 'organizeByType', organizeByType);
+        organizeByDate = _boolOf(m, 'organizeByDate', organizeByDate);
         final dup = m['duplicates'];
         if (dup == 'keep' || dup == 'remove') duplicates = dup as String;
-        storageGuard = (m['storageGuard'] as bool?) ?? storageGuard;
-        notifyDone = (m['notifyDone'] as bool?) ?? notifyDone;
-        notifyFailed = (m['notifyFailed'] as bool?) ?? notifyFailed;
-        notifyDuplicates = (m['notifyDuplicates'] as bool?) ?? notifyDuplicates;
-        notifyStorage = (m['notifyStorage'] as bool?) ?? notifyStorage;
-        shareApps = (m['shareApps'] as bool?) ?? shareApps;
-        showSystemApps = (m['showSystemApps'] as bool?) ?? showSystemApps;
-        showMetadata = (m['showMetadata'] as bool?) ?? showMetadata;
-        showGps = (m['showGps'] as bool?) ?? showGps;
-        trashDays = (m['trashDays'] as int?) ?? trashDays;
-        remoteSearch = (m['remoteSearch'] as bool?) ?? remoteSearch;
-        remoteSearchLimit = ((m['remoteSearchLimit'] as int?) ?? remoteSearchLimit).clamp(10, 200);
+        storageGuard = _boolOf(m, 'storageGuard', storageGuard);
+        notifyDone = _boolOf(m, 'notifyDone', notifyDone);
+        notifyFailed = _boolOf(m, 'notifyFailed', notifyFailed);
+        notifyDuplicates = _boolOf(m, 'notifyDuplicates', notifyDuplicates);
+        notifyStorage = _boolOf(m, 'notifyStorage', notifyStorage);
+        shareApps = _boolOf(m, 'shareApps', shareApps);
+        showSystemApps = _boolOf(m, 'showSystemApps', showSystemApps);
+        showMetadata = _boolOf(m, 'showMetadata', showMetadata);
+        showGps = _boolOf(m, 'showGps', showGps);
+        trashDays = _intOf(m, 'trashDays', trashDays);
+        remoteSearch = _boolOf(m, 'remoteSearch', remoteSearch);
+        remoteSearchLimit = (_intOf(m, 'remoteSearchLimit', remoteSearchLimit)).clamp(10, 200);
         final groups = m['deviceGroups'];
         if (groups is List) deviceGroups = groups.whereType<String>().toList();
         final md = m['metadata'];
@@ -325,13 +360,23 @@ class SettingsController extends ChangeNotifier {
         if (prefs is Map) {
           devicePrefs = {for (final e in prefs.entries) '${e.key}': DevicePrefs.fromJson(e.value)};
         }
-        wifiDirect = (m['wifiDirect'] as bool?) ?? wifiDirect;
-        autoUpdateCheck = (m['autoUpdateCheck'] as bool?) ?? autoUpdateCheck;
+        wifiDirect = _boolOf(m, 'wifiDirect', wifiDirect);
+        autoUpdateCheck = _boolOf(m, 'autoUpdateCheck', autoUpdateCheck);
         final pairs = m['syncPairs'];
         if (pairs is List) syncPairs = pairs.map(SyncPair.fromJson).whereType<SyncPair>().toList();
       }
     } catch (_) {
-      // Corrupt settings: keep defaults.
+      // The file could not be read at all. Start from defaults, but fail
+      // closed on everything that grants another device access, and say so
+      // rather than quietly turning sharing back on.
+      loadIncomplete = true;
+      webShare = false;
+      remoteSearch = false;
+      chat = false;
+      allowRing = false;
+      allowSpeedTest = false;
+      clipboardSync = false;
+      autoAcceptTrusted = false;
     }
     notifyListeners();
   }

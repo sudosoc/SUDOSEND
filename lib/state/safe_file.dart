@@ -12,11 +12,28 @@ class SafeFile {
 
   static final Map<String, Future<void>> _chains = {};
 
+  /// Paths whose last save failed, with the error. A caller that wants to
+  /// tell the user "this did not reach disk" reads it from here; the Recovery
+  /// screen shows it alongside [restored].
+  static final Map<String, String> failed = {};
+
   /// Saves of the same file run one after another.
+  ///
+  /// The returned future reports a failure. It used to be swallowed by a
+  /// `catchError` on the future handed back to the caller, so no caller could
+  /// ever observe a full disk, a read-only volume or a Windows lock: the UI
+  /// reported success, memory said the setting had changed, and the user
+  /// found out at the next launch.
   static Future<void> write(File f, String content) {
-    final next = (_chains[f.path] ?? Future<void>.value()).then((_) => _write(f, content)).catchError((Object _) {});
-    _chains[f.path] = next;
-    return next;
+    // The chain itself must survive a failed write, so it is kept separate
+    // from the future the caller gets.
+    final attempt = (_chains[f.path] ?? Future<void>.value()).then((_) => _write(f, content));
+    _chains[f.path] = attempt.then((_) {
+      failed.remove(f.path);
+    }).catchError((Object e) {
+      failed[f.path] = e.toString();
+    });
+    return attempt;
   }
 
   static Future<void> _write(File f, String content) async {

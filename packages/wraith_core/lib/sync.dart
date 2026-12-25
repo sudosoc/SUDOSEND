@@ -16,6 +16,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import 'models.dart';
+import 'util.dart';
 
 const String kSyncArchive = '.sudosend-archive';
 
@@ -26,8 +27,17 @@ class ManifestEntry {
   final int mtime; // ms since epoch
 
   Map<String, Object> toJson() => {'p': path, 's': size, 'm': mtime};
-  static ManifestEntry fromJson(Map<String, dynamic> m) =>
-      ManifestEntry(m['p'] as String, m['s'] as int, m['m'] as int);
+  static ManifestEntry fromJson(Map<String, dynamic> m) {
+    final path = m['p'];
+    final size = m['s'];
+    final mtime = m['m'];
+    // The manifest comes from the other device, so a wrong type here is a
+    // protocol violation to report, not a raw TypeError to leak upwards.
+    if (path is! String || size is! int || mtime is! int || size < 0) {
+      throw const WraithException('Invalid manifest entry');
+    }
+    return ManifestEntry(path, size, mtime);
+  }
 }
 
 bool _hidden(String segment) => segment.startsWith('.');
@@ -62,10 +72,24 @@ List<ManifestEntry> planPush(List<ManifestEntry> local, List<ManifestEntry> remo
 String encodeManifest(List<ManifestEntry> m) =>
     base64Encode(gzip.encode(utf8.encode(jsonEncode([for (final e in m) e.toJson()]))));
 
+/// Largest manifest we will inflate. 50 000 entries of a long path are far
+/// below this; the cap exists so a compressed bomb cannot be expanded.
+const int _kMaxManifestBytes = 16 * 1024 * 1024;
+const int _kMaxManifestEntries = 50000;
+
 List<ManifestEntry> decodeManifest(String b64) {
-  final raw = gzip.decode(base64Decode(b64));
-  if (raw.length > 64 * 1024 * 1024) throw const WraithException('Manifest too large');
-  return [for (final e in jsonDecode(utf8.decode(raw)) as List<dynamic>) ManifestEntry.fromJson(e as Map<String, dynamic>)];
+  // Inflate through a bounded sink and stop the moment the output passes the
+  // cap. Checking the size *after* a full `gzip.decode` was too late: a frame
+  // of a few hundred kilobytes can expand to a gigabyte and take the app out
+  // with it on every sync round.
+  if (b64.length > 4 * 1024 * 1024) throw const WraithException('Manifest too large');
+  final decoded = jsonDecode(utf8.decode(inflateGzipBounded(base64Decode(b64), _kMaxManifestBytes)));
+  if (decoded is! List) throw const WraithException('Invalid manifest');
+  if (decoded.length > _kMaxManifestEntries) throw const WraithException('Manifest too large');
+  return [
+    for (final e in decoded)
+      if (e is Map<String, dynamic>) ManifestEntry.fromJson(e) else throw const WraithException('Invalid manifest'),
+  ];
 }
 
 /// Moves an existing file into the archive before it is overwritten.

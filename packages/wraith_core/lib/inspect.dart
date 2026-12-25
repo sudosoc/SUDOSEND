@@ -10,7 +10,10 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
+
+import 'util.dart';
 
 class MetaField {
   const MetaField(this.group, this.key, this.value);
@@ -401,7 +404,22 @@ Future<void> _ooxml(RandomAccessFile raf, int size, Uint8List tail, FileMetadata
     if (lh.length < 30 || le32(lh, 0) != 0x04034b50) return null;
     final dataAt = e.$4 + 30 + le16(lh, 26) + le16(lh, 28);
     final data = await _readAt(raf, dataAt, e.$2);
-    final bytes = e.$1 == 0 ? data : (e.$1 == 8 ? ZLibDecoder(raw: true).convert(data) : null);
+    // Both caps above are on sizes *declared* in the central directory, which
+    // the sender controls and which say nothing about what the deflate stream
+    // actually produces. Inflating unbounded let a 2 MB "document" expand to
+    // ~2 GB on the UI isolate, which no `catch` can recover from.
+    final List<int>? bytes;
+    if (e.$1 == 0) {
+      bytes = data;
+    } else if (e.$1 == 8) {
+      try {
+        bytes = inflateBounded(data, min(e.$3 + 1024, 4 * 1024 * 1024));
+      } catch (_) {
+        return null;
+      }
+    } else {
+      bytes = null;
+    }
     return bytes == null ? null : utf8.decode(bytes, allowMalformed: true);
   }
 

@@ -84,9 +84,15 @@ class SettingsPage extends StatelessWidget {
 
   List<Widget> _device(BuildContext context) {
     final id = controller.identity;
+    // 'unprotected' and 'unsealed' are reported honestly rather than being
+    // folded into "Owner-only file": on Windows no owner-only ACL is applied
+    // at all, and a key store that refused to seal means the key was not
+    // written to disk this run.
     final keyStorage = switch (id.protection) {
       'dpapi' => context.tr('ks_dpapi'),
       'android-keystore' => context.tr('ks_android'),
+      'unsealed' => context.tr('ks_unsealed'),
+      'unprotected' => context.tr('ks_unprotected'),
       _ => context.tr('ks_file'),
     };
     return [

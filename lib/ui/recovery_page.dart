@@ -90,6 +90,14 @@ class _RecoveryPageState extends State<RecoveryPage> {
                                             Text('• $r', textDirection: TextDirection.ltr, style: const TextStyle(color: AppColors.mint, fontSize: 11.5)),
                                           for (final r in rec?.needsAttention ?? const <String>[])
                                             Text('• $r', textDirection: TextDirection.ltr, style: const TextStyle(color: AppColors.amber, fontSize: 11.5)),
+                                          // A save that never reached disk is
+                                          // shown here rather than failing
+                                          // silently and surprising the user
+                                          // at the next launch.
+                                          for (final e in SafeFile.failed.entries)
+                                            Text('• ${context.tr('rec_write_failed')}: ${e.key}',
+                                                textDirection: TextDirection.ltr,
+                                                style: const TextStyle(color: AppColors.danger, fontSize: 11.5)),
                                         ],
                                       ),
                                     ),
@@ -154,7 +162,17 @@ class _RecoveryPageState extends State<RecoveryPage> {
                                               IconButton(
                                                 tooltip: context.tr('delete'),
                                                 icon: const Icon(Icons.delete_forever_rounded, color: AppColors.danger),
-                                                onPressed: () => c.deleteFromTrash(t),
+                                                // This is the last copy of a
+                                                // file the user already
+                                                // deleted once, and the
+                                                // button sits one thumb-width
+                                                // from Restore — so it asks
+                                                // first, naming the file.
+                                                onPressed: () async {
+                                                  final ok = await _confirm(
+                                                      context, context.tr('trash_delete_confirm', {'name': t.name}));
+                                                  if (ok) await c.deleteFromTrash(t);
+                                                },
                                               ),
                                             ],
                                           ),

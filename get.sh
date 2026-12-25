@@ -2,7 +2,7 @@
 # ──────────────────────────────────────────────────────────────────────────
 #  SUDOSEND one-line installer for Linux.
 #
-#    curl -fsSL https://raw.githubusercontent.com/sudosoc/SUDOSEND/main/get.sh | bash
+#    curl -fsSL https://github.com/sudosoc/SUDOSEND/releases/latest/download/get.sh | bash
 #
 #  Detects your CPU (x86_64 / ARM64 e.g. Raspberry Pi) and distro, downloads the
 #  latest release and installs it: the .deb on Debian/Ubuntu/Kali/Raspberry Pi OS,
@@ -47,7 +47,12 @@ done
 
 downloaded=0
 if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  gh release download --repo "$REPO" --pattern "$pattern" --dir "$tmp" --clobber && downloaded=1
+  # `|| true` is load-bearing: this AND-list is the last command in the
+  # `then` block, so under `set -e` a failed download used to exit the whole
+  # script with no message and the curl fallback below never ran — which hit
+  # every user who has the GitHub CLI installed.
+  gh release download --repo "$REPO" --pattern "$pattern" --dir "$tmp" --clobber && downloaded=1 || true
+  [ "$downloaded" = 1 ] || step "GitHub CLI could not fetch it; trying a direct download…"
 fi
 if [ "$downloaded" = 0 ]; then
   api="https://api.github.com/repos/$REPO/releases/latest"

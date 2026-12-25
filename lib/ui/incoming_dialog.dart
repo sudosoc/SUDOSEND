@@ -2,12 +2,31 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import 'package:wraith_core/risk.dart';
 import 'package:wraith_core/transfer.dart';
 import 'package:wraith_core/util.dart';
 
 import '../app/scope.dart';
 import 'glass.dart';
 import 'theme.dart';
+
+/// Colour for one file's risk level, or null when there is nothing to flag.
+Color? _riskColor(String name) => switch (assessRisk(name).level) {
+      RiskLevel.danger => AppColors.danger,
+      RiskLevel.caution => AppColors.amber,
+      RiskLevel.none => null,
+    };
+
+/// The most serious risk across all files in a request.
+Color? _worstRisk(Iterable<String> names) {
+  Color? worst;
+  for (final n in names) {
+    final c = _riskColor(n);
+    if (c == AppColors.danger) return AppColors.danger;
+    if (c != null) worst = c;
+  }
+  return worst;
+}
 
 /// Shows the accept/decline dialog. Closes by itself if the request times out.
 Future<void> showIncomingDialog(BuildContext context, IncomingRequest request,
@@ -117,9 +136,22 @@ class _IncomingDialogState extends State<_IncomingDialog> {
               ),
               child: Column(
                 children: [
-                  Text(formatSas(r.sas),
-                      textDirection: TextDirection.ltr,
-                      style: kMono.copyWith(fontSize: 38, fontWeight: FontWeight.w900, letterSpacing: 6)),
+                  // The one string in the app that has to be read digit by
+                  // digit, so it scales down rather than clipping or wrapping
+                  // at large system font sizes — and is announced digit by
+                  // digit to a screen reader rather than as one number.
+                  Semantics(
+                    label: context.tr('sas_label'),
+                    value: r.sas.split('').join(' '),
+                    excludeSemantics: true,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(formatSas(r.sas),
+                          textDirection: TextDirection.ltr,
+                          maxLines: 1,
+                          style: kMono.copyWith(fontSize: 38, fontWeight: FontWeight.w900, letterSpacing: 6)),
+                    ),
+                  ),
                   const SizedBox(height: 4),
                   Text(
                     context.tr('sas_hint_receiver'),
@@ -164,6 +196,12 @@ class _IncomingDialogState extends State<_IncomingDialog> {
                         child: Image.memory(
                           e.value,
                           height: 84,
+                          // Decode at the size actually shown. The bytes come
+                          // from a device that has not been accepted yet, and
+                          // a 100 KB PNG can declare 12000x12000 pixels —
+                          // ~576 MB of RGBA decoded on the UI isolate while
+                          // this very dialog is being built.
+                          cacheHeight: (84 * MediaQuery.devicePixelRatioOf(context)).round(),
                           fit: BoxFit.cover,
                           gaplessPlayback: true,
                           errorBuilder: (_, __, ___) => const SizedBox(
@@ -200,11 +238,53 @@ class _IncomingDialogState extends State<_IncomingDialog> {
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Row(
                 children: [
-                  Icon(fileIcon(f.name), size: 18, color: AppColors.muted),
+                  Icon(fileIcon(f.name), size: 18, color: _riskColor(f.name) ?? AppColors.muted),
                   const SizedBox(width: 10),
-                  Expanded(child: Text(f.name, overflow: TextOverflow.ellipsis)),
+                  // A sender controls this string and can make it thousands
+                  // of characters long: one line, truncated in the middle so
+                  // the extension stays visible, instead of a dialog that
+                  // pushes Accept and Decline far below the fold.
+                  Expanded(
+                    child: Text(
+                      f.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      softWrap: false,
+                    ),
+                  ),
                   Text(formatBytes(f.size), style: const TextStyle(color: AppColors.muted, fontSize: 12.5)),
                 ],
+              ),
+            ),
+          // Risk is assessed here, at the moment of consent, rather than only
+          // when the file is later opened from inside the app.
+          if (_worstRisk(r.files.map((f) => f.name)) != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  color: _worstRisk(r.files.map((f) => f.name))!.withValues(alpha: 0.08),
+                  border: Border.all(color: _worstRisk(r.files.map((f) => f.name))!.withValues(alpha: 0.4)),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.warning_amber_rounded, size: 18, color: _worstRisk(r.files.map((f) => f.name))),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        context.tr('risk_warning_incoming'),
+                        style: TextStyle(
+                          color: _worstRisk(r.files.map((f) => f.name)),
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           if (more > 0)

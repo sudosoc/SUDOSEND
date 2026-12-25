@@ -43,12 +43,30 @@ class Journal {
     } catch (_) {}
   }
 
+  /// True when the journal existed but could not be read whole, so the list
+  /// from [pending] may be incomplete. The caller should surface this rather
+  /// than treat it as "nothing to recover".
+  bool unreadable = false;
+
   /// Operations that began but never ended.
   List<JournalOp> pending() {
     final open = <String, JournalOp>{};
+    unreadable = false;
     try {
       if (!file.existsSync()) return const [];
-      for (final line in file.readAsLinesSync()) {
+      // Read as bytes and decode leniently. `readAsLinesSync` decodes UTF-8
+      // strictly, so a torn multi-byte character — exactly what a crash
+      // mid-append leaves behind, and likely with Arabic or emoji in a path —
+      // threw from the loop header and discarded *every* pending operation,
+      // after which compact() deleted the journal.
+      final List<String> lines;
+      try {
+        lines = const LineSplitter().convert(utf8.decode(file.readAsBytesSync(), allowMalformed: true));
+      } catch (_) {
+        unreadable = true;
+        return const [];
+      }
+      for (final line in lines) {
         if (line.trim().isEmpty) continue;
         try {
           final m = jsonDecode(line) as Map<String, dynamic>;
@@ -59,10 +77,13 @@ class Journal {
             open.remove(id);
           }
         } catch (_) {
-          // A torn last line from a crash: ignore it.
+          // A torn or malformed record: skip just this one.
+          unreadable = true;
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      unreadable = true;
+    }
     return open.values.toList();
   }
 
@@ -70,11 +91,23 @@ class Journal {
   void compact() {
     try {
       final keep = pending();
+      // Never shorten or delete a journal we could not read whole: the
+      // records we failed to parse are the ones recovery still needs.
+      if (unreadable) return;
       if (keep.isEmpty) {
         if (file.existsSync()) file.deleteSync();
         return;
       }
-      file.writeAsStringSync(keep.map((o) => '${jsonEncode({'op': 'begin', 'id': o.id, 'kind': o.kind, ...o.data})}\n').join());
+      // Write through a temp file and rename. `writeAsStringSync` truncates
+      // first, so a crash inside it left a zero-length or half-written
+      // write-ahead log — losing exactly the unfinished operations recovery
+      // depends on.
+      final tmp = File('${file.path}.tmp');
+      tmp.writeAsStringSync(
+        keep.map((o) => '${jsonEncode({'op': 'begin', 'id': o.id, 'kind': o.kind, ...o.data})}\n').join(),
+        flush: true,
+      );
+      tmp.renameSync(file.path);
     } catch (_) {}
   }
 }

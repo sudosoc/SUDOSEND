@@ -16,7 +16,6 @@ label() {
     sudosend-android-armeabi-v7a.apk)   echo "SUDOSEND (Android) — armeabi-v7a · older 32-bit phones" ;;
     sudosend-android-x86_64.apk)        echo "SUDOSEND (Android) — x86_64 · emulators & Chromebooks" ;;
     sudosend-android-universal.apk)     echo "SUDOSEND (Android) — universal · any CPU, larger" ;;
-    sudosend-ios-unsigned.ipa)          echo "SUDOSEND (iOS) — iPhone & iPad · unsigned, sideload" ;;
     sudosend-windows-x64-setup.exe)     echo "SUDOSEND (Windows) — installer · x64" ;;
     sudosend-windows-x64-portable.zip)  echo "SUDOSEND (Windows) — portable · x64" ;;
     sudosend-macos.zip)                 echo "SUDOSEND (macOS) — Apple Silicon & Intel" ;;
@@ -28,6 +27,8 @@ label() {
     sudosend-cli-linux-arm64)           echo "SUDOSEND CLI (Linux) — ARM64" ;;
     sudosend-cli-windows-x64.exe)       echo "SUDOSEND CLI (Windows) — x64" ;;
     sudosend-cli-macos-arm64)           echo "SUDOSEND CLI (macOS) — Apple Silicon" ;;
+    SHA256SUMS)                         echo "SHA-256 checksums of every file above" ;;
+    get.sh)                             echo "One-line Linux installer script" ;;
     *)                                  echo "$1" ;;
   esac
 }
@@ -46,7 +47,6 @@ cat >> "$notes" <<NOTES
 | 🤖 | **Android** — most phones | \`sudosend-android-arm64-v8a.apk\` |
 | 🤖 | **Android** — older 32-bit phones | \`sudosend-android-armeabi-v7a.apk\` |
 | 🤖 | **Android** — not sure? | \`sudosend-android-universal.apk\` |
-| 🍎 | **iOS** — iPhone / iPad (sideload) | \`sudosend-ios-unsigned.ipa\` |
 | 🪟 | **Windows** 10/11 | \`sudosend-windows-x64-setup.exe\` · or portable \`.zip\` |
 | 🍏 | **macOS** 12+ | \`sudosend-macos.zip\` |
 | 🐧 | **Linux** PC — Kali / Debian / Ubuntu | \`sudosend_${ver}_amd64.deb\` |
@@ -57,15 +57,36 @@ cat >> "$notes" <<NOTES
 **Which Android file?** Settings → About phone → look for *arm64* / *64-bit* → \`arm64-v8a\`. Unsure → \`universal\`.
 **Which Linux file?** Run \`uname -m\`: \`x86_64\` → amd64/x64, \`aarch64\` → arm64.
 
-One-line Linux install: \`curl -fsSL https://raw.githubusercontent.com/${repo}/main/get.sh | bash\`
+One-line Linux install: \`curl -fsSL https://github.com/${repo}/releases/latest/download/get.sh | bash\`
 
 Install guide: [README](https://github.com/${repo}#install)
 NOTES
 
+# get.sh ships as a release asset. The one-liner used to point at
+# raw.githubusercontent.com/<repo>/main/get.sh, which 404s whenever the
+# publishing repo is the downloads repo (it holds releases, not the script) or
+# the source repo is private — and a 404 piped into bash is what the user got.
+# A release asset resolves for whichever repo published it.
+cp "$(dirname "$0")/../get.sh" "$dist/get.sh"
+
+# Checksums for every artifact, so a download can be verified independently
+# of GitHub's own UI — and so the in-app updater has something to check
+# against that does not come from the same JSON that named the file.
+(cd "$dist" && sha256sum -- * > SHA256SUMS)
+echo "wrote SHA256SUMS"
+
 # --target is the downloads repo's own branch: source commits never become public.
-gh release create "$tag" --repo "$repo" --title "SUDOSEND $tag" --notes-file "$notes" --target main
+# Creating is skipped when the release already exists, and uploads clobber, so
+# re-running after a partial or cancelled publish recovers instead of failing
+# at the first step.
+if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+  echo "release $tag already exists — updating its assets"
+  gh release edit "$tag" --repo "$repo" --notes-file "$notes" >/dev/null
+else
+  gh release create "$tag" --repo "$repo" --title "SUDOSEND $tag" --notes-file "$notes" --target main
+fi
 for f in "$dist"/*; do
   name="$(basename "$f")"
-  gh release upload "$tag" --repo "$repo" "$f#$(label "$name")"
+  gh release upload "$tag" --repo "$repo" --clobber "$f#$(label "$name")"
   echo "uploaded $name → $(label "$name")"
 done

@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  Roots the FileProvider may mint content URIs for.
+
+  `files-path` used to be "." — the whole of getFilesDir(), which is where the
+  device identity (identity.json, trusted.json, blocked.json) lives. Any path
+  bug that reached getUriForFile could therefore hand another app a readable
+  URI to the private identity key. Received files are saved to the public
+  Downloads folder (external-path), so the internal root only needs the one
+  subdirectory used for files that are deliberately shared out.
+-->
 <paths>
     <external-path name="external" path="." />
-    <files-path name="files" path="." />
+    <files-path name="shared" path="shared/" />
     <cache-path name="cache" path="." />
 </paths>

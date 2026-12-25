@@ -325,7 +325,10 @@ _Hello _parseHello(Uint8List raw) {
     eph,
     id,
     sanitizeDeviceName(name is String ? name : 'Unknown device'),
-    platform is String && platform.length < 16 ? platform : 'unknown',
+    // Only the platform names this protocol actually uses are accepted. The
+    // field had a length check but no content check, so a peer could put
+    // terminal escape sequences in 15 bytes and have the CLI print them raw.
+    platform is String && kKnownPlatforms.contains(platform) ? platform : 'unknown',
   );
 }
 

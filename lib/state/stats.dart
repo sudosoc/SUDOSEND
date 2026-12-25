@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:wraith_core/models.dart';
 import 'package:wraith_core/organize.dart';
 
+import 'audit.dart';
 import 'history.dart';
 import 'library.dart';
 
@@ -134,7 +135,10 @@ class Stats {
 
   /// One row per transfer.
   String toCsv() {
-    String q(String? v) => '"${(v ?? '').replaceAll('"', '""')}"';
+    // Device and file names come from the network: see AuditLog.csvCell for
+    // why a leading =, +, -, @ has to be neutralised before a spreadsheet
+    // opens this.
+    const q = AuditLog.csvCell;
     final b = StringBuffer('time,direction,device,fingerprint,status,files,bytes,seconds,avg_bytes_per_s,peak_bytes_per_s,first_file\n');
     for (final e in history.reversed) {
       b.writeln([

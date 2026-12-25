@@ -155,7 +155,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: ListenableBuilder(
               listenable: Listenable.merge([c, c.settings]),
               builder: (context, _) {
-                if (!c.ready) return _Boot(error: c.startupError);
+                if (!c.ready) return _Boot(error: c.startupError, onRetry: c.retryInit);
                 return LayoutBuilder(
                   builder: (context, constraints) {
                     final wide = constraints.maxWidth >= 900;
@@ -165,7 +165,16 @@ class _HomeScreenState extends State<HomeScreen> {
                         if (!tiny)
                           _Header(
                               controller: c,
-                              compact: constraints.maxWidth < 420),
+                              compact: constraints.maxWidth < 420)
+                        else
+                          // Even in a very small window the two things only
+                          // the header can reach must stay reachable: Settings
+                          // and My device (the pairing QR and the
+                          // fingerprint). Hiding the header outright left them
+                          // unreachable until the window was made bigger —
+                          // and on a phone in split screen that is the whole
+                          // pairing flow gone.
+                          _TinyHeader(controller: c),
                         Expanded(
                           child: AnimatedSwitcher(
                             duration: context.reducedEffects
@@ -227,8 +236,9 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _Boot extends StatelessWidget {
-  const _Boot({this.error});
+  const _Boot({this.error, this.onRetry});
   final String? error;
+  final Future<void> Function()? onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -238,17 +248,22 @@ class _Boot extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Radar(
-              size: 200,
-              center: Container(
+            // No animation behind a fatal error: a device that cannot start
+            // used to spin a 60 fps radar for ever.
+            if (error == null)
+              Radar(
+                size: 200,
+                center: Container(
                 width: 64,
                 height: 64,
                 decoration: const BoxDecoration(
                     shape: BoxShape.circle, gradient: kAccentGradient),
-                child: const Icon(Icons.bolt_rounded,
-                    color: AppColors.ink, size: 34),
-              ),
-            ),
+                  child: const Icon(Icons.bolt_rounded,
+                      color: AppColors.ink, size: 34),
+                ),
+              )
+            else
+              const Icon(Icons.bolt_rounded, color: AppColors.muted, size: 48),
             const SizedBox(height: 24),
             if (error == null)
               Text(context.tr('booting'),
@@ -269,6 +284,16 @@ class _Boot extends StatelessWidget {
                     Text(error!,
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: AppColors.muted)),
+                    if (onRetry != null) ...[
+                      const SizedBox(height: 14),
+                      // Without this the screen was a dead end: the only way
+                      // out of a failed start was to force-quit and relaunch.
+                      GhostButton(
+                        label: context.tr('try_again'),
+                        icon: Icons.refresh_rounded,
+                        onPressed: onRetry,
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -388,6 +413,43 @@ class _Header extends StatelessWidget {
   }
 }
 
+/// The header reduced to its two essential actions, for windows too small
+/// for the full one.
+class _TinyHeader extends StatelessWidget {
+  const _TinyHeader({required this.controller});
+
+  final AppController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          IconButton(
+            tooltip: context.tr('my_device'),
+            icon: const Icon(Icons.qr_code_rounded, size: 20, color: AppColors.text),
+            onPressed: () => openMyDevice(context, controller),
+          ),
+          IconButton(
+            tooltip: context.tr('settings'),
+            icon: Badge(
+              isLabelVisible: controller.updateAvailable != null,
+              backgroundColor: AppColors.accent,
+              smallSize: 9,
+              child: const Icon(Icons.tune_rounded, size: 20, color: AppColors.text),
+            ),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => SettingsPage(controller: controller)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// "My device": the old Receive tab, one tap from the header chip.
 void openMyDevice(BuildContext context, AppController controller) {
   Navigator.of(context).push(MaterialPageRoute<void>(
@@ -426,7 +488,10 @@ void openMyDevice(BuildContext context, AppController controller) {
 Future<void> showRenameDialog(
     BuildContext context, AppController controller) async {
   {
+    // Disposed in the `finally` below: a controller created for a dialog and
+    // never disposed leaks itself and its listeners on every open.
     final text = TextEditingController(text: controller.identity.name);
+    try {
     final result = await showDialog<String>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.5),
@@ -473,6 +538,9 @@ Future<void> showRenameDialog(
     );
     if (result != null && result.trim().isNotEmpty)
       await controller.rename(result);
+    } finally {
+      text.dispose();
+    }
   }
 }
 

@@ -14,6 +14,7 @@ import 'package:cryptography/cryptography.dart';
 
 import 'identity.dart';
 import 'models.dart';
+import 'util.dart';
 
 const String kReceiptFormat = 'sudosend-receipt/1';
 const String _signingLabel = 'WRAITH/1 receipt\n';
@@ -103,9 +104,24 @@ class DeliveryReceipt {
     final files = (d['files'] as List?) ?? const [];
     if (files.length != sent.length) throw const WraithException('Delivery receipt lists different files');
     for (var i = 0; i < sent.length; i++) {
-      final f = files[i] as Map;
-      if (f['size'] != sent[i].size || f['sha256'] != sent[i].sha256Hex) {
-        throw WraithException('Delivery receipt hash mismatch on "${sent[i].name}"');
+      final f = files[i];
+      // Shape-checked before use: a crafted receipt used to raise a raw
+      // TypeError here instead of a clean protocol failure.
+      if (f is! Map) throw const WraithException('Delivery receipt is malformed');
+      // The name is compared too. PROTOCOL.md §7 says the receipt binds
+      // name, size and hash, but only size and hash were checked — so a
+      // receiver could sign a receipt listing different names for the same
+      // bytes and the sender accepted it.
+      //
+      // The comparison is against the *sanitised* form, because that is what
+      // the receiver legitimately stores and reports back: a name containing
+      // characters the receiver strips would otherwise fail this check on an
+      // honest transfer.
+      final expectedName = sanitizeRelativePath(sent[i].name).join('/');
+      if (f['size'] != sent[i].size ||
+          f['sha256'] != sent[i].sha256Hex ||
+          (f['name'] != sent[i].name && f['name'] != expectedName)) {
+        throw WraithException('Delivery receipt mismatch on "${sent[i].name}"');
       }
     }
     if (text != null && d['text_sha256'] != crypto.sha256.convert(utf8.encode(text)).toString()) {

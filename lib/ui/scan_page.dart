@@ -29,7 +29,11 @@ class _ScanPageState extends State<ScanPage> {
   }
 
   void _onDetect(BarcodeCapture capture) {
-    if (_done) return;
+    // A frame already in the detector pipeline can arrive after this route
+    // has popped. Without this, `Navigator.of(context).pop(raw)` popped the
+    // route *underneath* — throwing the user out of the tab and delivering
+    // the pairing link to whatever was still awaiting a push.
+    if (!mounted || _done) return;
     for (final code in capture.barcodes) {
       final raw = code.rawValue;
       if (raw == null) continue;

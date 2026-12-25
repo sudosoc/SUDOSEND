@@ -34,6 +34,7 @@ import '../platform/native_bridge.dart';
 import 'audit.dart';
 import 'chat.dart';
 import 'devices.dart';
+import 'file_presence.dart';
 import 'history.dart';
 import 'library.dart';
 import 'outbox.dart';
@@ -151,6 +152,21 @@ class AppController extends ChangeNotifier {
         audit.add(AuditKind.recovered,
             detail: 'restored from backup: ${p.basename(f)}');
       }
+      // Say so when stored state could not be read whole, instead of letting
+      // the user discover later that a setting or a block list is not what
+      // they left it as.
+      if (settings.loadIncomplete) {
+        audit.add(AuditKind.recovered, detail: 'settings could not be read whole — some are back at their defaults');
+        _messages.add(t('settings_reset_warning'));
+      }
+      if (trust.blockedUnreadable || trust.trustedUnreadable) {
+        audit.add(AuditKind.recovered, detail: 'trust store could not be read whole');
+        _messages.add(t('trust_store_warning'));
+      }
+      if (identity.sealFailed) {
+        audit.add(AuditKind.recovered, detail: 'key store refused to seal the identity');
+        _messages.add(t('key_unsealed_warning'));
+      }
       trash = await TrashStore.load(support, journal);
       outbox = await OutboxStore.load(support);
       saveDir = await _resolveSaveDir();
@@ -164,7 +180,10 @@ class AppController extends ChangeNotifier {
                 ? Directory(p.join(saveDir!.path, sanitizeFileName(name)))
                 : saveDir!,
         autoAccept: (r) {
-          if (!r.trusted) return false;
+          // Expiry is checked here, not just by the sweep timer, so a device
+          // whose trust has run out never auto-accepts even if the sweep has
+          // not run yet.
+          if (!r.trusted || !isTrustedNow(r.fingerprint)) return false;
           final d = settings.prefsFor(r.fingerprint);
           if (!d.mayReceiveFrom || !_fits(r)) return false;
           if (_isExpectedFetch(r)) return true;
@@ -268,6 +287,24 @@ class AppController extends ChangeNotifier {
       }
     } catch (e) {
       startupError = describeError(e);
+      notifyListeners();
+    }
+  }
+
+  bool _retrying = false;
+
+  /// Tries [init] again after a failed start. The boot screen used to be a
+  /// dead end: a denied permission or an unwritable support directory left
+  /// the app showing the reason for ever, with no way out but a force-quit.
+  Future<void> retryInit() async {
+    if (_retrying) return;
+    _retrying = true;
+    startupError = null;
+    notifyListeners();
+    try {
+      await init();
+    } finally {
+      _retrying = false;
       notifyListeners();
     }
   }
@@ -449,6 +486,7 @@ class AppController extends ChangeNotifier {
               '${job.direction.name} ${job.files.length} file(s), ${formatBytes(job.totalBytes)}');
       if (job.direction == TransferDirection.incoming &&
           job.savedPaths.isNotEmpty) unawaited(_afterReceive(job));
+      unawaited(_verifyExpectedFetch(job));
     } else if (job.status == TransferStatus.failed) {
       audit.add(AuditKind.transferFailed, device: who, detail: job.error);
     }
@@ -1156,6 +1194,11 @@ class AppController extends ChangeNotifier {
 
   late OutboxStore outbox;
   final Set<String> _outboxInflight = {};
+
+  /// Counter appended to generated ids. A millisecond timestamp alone is not
+  /// unique on Windows, whose clock granularity is 1–15 ms, so a loop that
+  /// queues or trashes several items produced colliding ids.
+  static int _idSeq = 0;
   Timer? _outboxTimer;
   Timer? _hotTimer;
 
@@ -1216,8 +1259,14 @@ class AppController extends ChangeNotifier {
   /// Queues the current selection for a trusted device that is offline.
   Future<void> enqueueFor(KnownDevice device) async {
     if (!hasSelection) return;
+    // Refused here, where the user can still see why. Queued, it would have
+    // thrown on every flush for ever.
+    if ((selectedText?.length ?? 0) > kMaxTextLength) {
+      _messages.add(t('text_too_long'));
+      return;
+    }
     await outbox.add(OutboxItem(
-      id: '${DateTime.now().microsecondsSinceEpoch}',
+      id: '${DateTime.now().microsecondsSinceEpoch}-${_idSeq++}',
       fingerprint: device.fingerprint,
       peerName: device.name,
       files: List.of(selected),
@@ -1255,22 +1304,39 @@ class AppController extends ChangeNotifier {
       }
       _outboxInflight.add(item.id);
       unawaited(() async {
-        final job = await _sendWithRetry(peer, files, text: item.text);
-        _outboxInflight.remove(item.id);
-        if (job.status == TransferStatus.done) {
-          await outbox.remove(item.id);
-          await _archiveHot(item.hotPaths);
-        } else {
+        // try/finally so the in-flight marker always clears. Without it, a
+        // throw before a job existed (oversized text, a temp-directory
+        // failure) left the id marked for ever: the item was skipped on every
+        // flush, showed zero attempts and no error, and the exception
+        // vanished as an unhandled async error.
+        try {
+          final job = await _sendWithRetry(peer, files, text: item.text);
+          if (job.status == TransferStatus.done) {
+            await outbox.remove(item.id);
+            await _archiveHot(item.hotPaths);
+          } else {
+            item
+              ..attempts += 1
+              ..lastError = job.error ?? job.status.name;
+            if (job.status == TransferStatus.declined || item.attempts >= 10) {
+              await outbox.remove(item.id);
+            } else {
+              await outbox.save();
+            }
+          }
+        } catch (e) {
           item
             ..attempts += 1
-            ..lastError = job.error ?? job.status.name;
-          if (job.status == TransferStatus.declined || item.attempts >= 10) {
+            ..lastError = describeError(e);
+          if (item.attempts >= 10) {
             await outbox.remove(item.id);
           } else {
             await outbox.save();
           }
+        } finally {
+          _outboxInflight.remove(item.id);
+          notifyListeners();
         }
-        notifyListeners();
       }());
     }
   }
@@ -1551,22 +1617,44 @@ class AppController extends ChangeNotifier {
       _lastPurge = now;
       if (settings.trashDays > 0) unawaited(trash.purge(settings.trashDays));
     }
-    _expireTrust();
+    unawaited(_expireTrust());
     unawaited(refreshStorage());
   }
 
-  void _expireTrust() {
+  /// True when this fingerprint is trusted *right now*.
+  ///
+  /// Expiry is authoritative here rather than only in the 30-second timer:
+  /// a device whose trust has run out is untrusted from the moment it does,
+  /// even if the sweep has not happened yet (notably in the window between
+  /// the engine starting and the first sweep after launch).
+  bool isTrustedNow(String fingerprint) {
+    if (!trust.isTrusted(fingerprint)) return false;
+    final until = settings.devicePrefs[fingerprint]?.trustExpires;
+    return until == null || DateTime.now().isBefore(until);
+  }
+
+  Future<void> _expireTrust() async {
     final now = DateTime.now();
     for (final e in settings.devicePrefs.entries.toList()) {
       final until = e.value.trustExpires;
       if (until == null || now.isBefore(until)) continue;
       final name = _nameOf(e.key);
-      unawaited(updateDevicePrefs(e.key, (d) => d.trustExpires = null));
+      // The removal is awaited and the marker is cleared only once it has
+      // actually succeeded. Clearing it first meant that if `trust.remove`
+      // failed (full disk, locked file on Windows) the device stayed in
+      // trusted.json with nothing left to tell a later sweep to retry —
+      // "trust expires after 1 hour" quietly became trust for ever.
       if (trust.isTrusted(e.key)) {
-        unawaited(trust.remove(e.key));
+        try {
+          await trust.remove(e.key);
+        } catch (_) {
+          _messages.add(t('trust_expire_failed', {'name': name}));
+          continue;
+        }
         audit.add(AuditKind.trustExpired, device: name, detail: e.key);
         _messages.add(t('trust_expired', {'name': name}));
       }
+      await updateDevicePrefs(e.key, (d) => d.trustExpires = null);
     }
   }
 
@@ -1651,7 +1739,8 @@ class AppController extends ChangeNotifier {
     for (final path in List.of(job.savedPaths)) {
       final hash = job.savedHashes[path];
       if (hash == null) continue;
-      await _markFromNetwork(path);
+      // The engine marks files it received itself; this covers the rest.
+      await markFromNetwork(path);
       final risk = await _riskOf(path);
       if (risk.level != RiskLevel.none) {
         audit.add(AuditKind.riskyFile,
@@ -1709,7 +1798,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> _indexUpload(String path, String name) async {
     try {
-      await _markFromNetwork(path);
+      await markFromNetwork(path);
       final hash = await compute(hashFile, path);
       final twin = library.add(LibraryItem(
         path: path,
@@ -1732,20 +1821,6 @@ class AppController extends ChangeNotifier {
   /// Secure file handling: tag received files as coming from another
   /// computer, so Windows SmartScreen / macOS Gatekeeper warn before running
   /// them. (SUDOSEND itself never opens or runs a received file.)
-  Future<void> _markFromNetwork(String path) async {
-    try {
-      if (Platform.isWindows) {
-        await File('$path:Zone.Identifier')
-            .writeAsString('[ZoneTransfer]\r\nZoneId=3\r\n');
-      } else if (Platform.isMacOS) {
-        final stamp =
-            (DateTime.now().millisecondsSinceEpoch ~/ 1000).toRadixString(16);
-        await Process.run('xattr',
-            ['-w', 'com.apple.quarantine', '0081;$stamp;SUDOSEND;', path]);
-      }
-    } catch (_) {}
-  }
-
   Future<FileRisk> _riskOf(String path) async {
     List<int>? head;
     try {
@@ -1866,6 +1941,7 @@ class AppController extends ChangeNotifier {
   Future<String?> restoreFromTrash(TrashItem item) async {
     try {
       final path = await trash.restore(item);
+      FilePresence.forget(path);
       audit.add(AuditKind.restored, detail: path);
       // Back into the index so search and duplicates see it again.
       await _indexPath(path, device: '?');
@@ -1877,12 +1953,15 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> deleteFromTrash(TrashItem item) async {
-    await trash.delete(item);
+    final ok = await trash.delete(item);
+    FilePresence.forget(item.stored);
+    if (!ok) _messages.add(t('trash_delete_failed', {'name': item.name}));
     notifyListeners();
   }
 
   Future<void> emptyTrash() async {
     await trash.empty();
+    FilePresence.clear();
     await refreshStorage();
     notifyListeners();
   }
@@ -1983,16 +2062,37 @@ class AppController extends ChangeNotifier {
   }
 
   /// Files this device asked another device for: accepted without a prompt.
-  final List<(String, String, DateTime)> _expectedFetches = [];
+  ///
+  /// Keyed on (fingerprint, requested SHA-256, name, expiry). The request is
+  /// made *by hash*, so the hash is what the expectation is keyed on — it
+  /// used to match on the file name alone, which let the peer answer a fetch
+  /// with any file it liked and have it accepted silently.
+  final List<(String, String, String, DateTime)> _expectedFetches = [];
+
+  /// SHA-256 values a silent fetch is still expected to deliver, by job id.
+  final Map<String, String> _expectedFetchHashes = {};
 
   bool _isExpectedFetch(IncomingRequest r) {
-    _expectedFetches.removeWhere((e) => DateTime.now().isAfter(e.$3));
+    _expectedFetches.removeWhere((e) => DateTime.now().isAfter(e.$4));
     if (r.files.length != 1) return false;
     final i = _expectedFetches.indexWhere(
-        (e) => e.$1 == r.fingerprint && e.$2 == r.files.single.name);
+        (e) => e.$1 == r.fingerprint && e.$3 == r.files.single.name);
     if (i < 0) return false;
+    _expectedFetchHashes[r.id] = _expectedFetches[i].$2;
     _expectedFetches.removeAt(i);
     return true;
+  }
+
+  /// Checks a silently-accepted fetch actually delivered what was asked for,
+  /// and quarantines it when it did not.
+  Future<void> _verifyExpectedFetch(TransferJob job) async {
+    final wanted = _expectedFetchHashes.remove(job.id);
+    if (wanted == null) return;
+    final got = job.savedHashes.values.firstOrNull;
+    if (got != null && got.toLowerCase() == wanted.toLowerCase()) return;
+    audit.add(AuditKind.riskyFile,
+        device: job.peerName, detail: 'fetch returned a different file than requested');
+    _messages.add(t('fetch_mismatch'));
   }
 
   /// Searches this device and every trusted online device that allows it.
@@ -2055,7 +2155,7 @@ class AppController extends ChangeNotifier {
     final peer = hit.holder;
     if (peer == null) return null;
     _expectedFetches.add(
-        (peer.id, hit.name, DateTime.now().add(const Duration(minutes: 3))));
+        (peer.id, hit.sha256, hit.name, DateTime.now().add(const Duration(minutes: 1))));
     try {
       final ok = await _engine.requestFetch(peer, hit.sha256);
       if (!ok)
@@ -2099,6 +2199,9 @@ class AppController extends ChangeNotifier {
   bool _fits(IncomingRequest r) {
     final d = disk;
     if (!settings.storageGuard || d == null || r.files.isEmpty) return true;
+    // A total that is not a sane positive number means the offer was absurd
+    // or clamped, so treat it as "does not fit" rather than letting it past.
+    if (r.totalBytes <= 0) return false;
     return r.totalBytes <= d.$1 - 200 * 1024 * 1024;
   }
 
@@ -2453,9 +2556,14 @@ class AppController extends ChangeNotifier {
   /// One sync round for every enabled pair whose device is online: fetch
   /// the partner's manifest and push what is new or newer here. The partner
   /// does the same in the other direction.
-  Future<void> syncNow() async {
+  /// Syncs every enabled pair. The per-card "Sync now" button calls
+  /// [syncPair] instead — it used to call this, so tapping it on a small
+  /// "Notes" pair also started pushing a 40 GB "Photos" pair, with nothing on
+  /// the card to show for it.
+  Future<void> syncNow({String? onlyId}) async {
     if (!ready || !settings.folderSync) return;
     for (final pair in List.of(settings.syncPairs)) {
+      if (onlyId != null && pair.id != onlyId) continue;
       if (!pair.enabled || _syncBusy.contains(pair.id)) continue;
       final peer =
           isRecent(pair.fingerprint) ? resolvePeer(pair.fingerprint) : null;
@@ -2491,6 +2599,9 @@ class AppController extends ChangeNotifier {
     }
     notifyListeners();
   }
+
+  /// Syncs one pair.
+  Future<void> syncPair(String id) => syncNow(onlyId: id);
 
   bool isSyncing(String id) => _syncBusy.contains(id);
 

@@ -12,6 +12,7 @@ import 'package:wraith_core/util.dart';
 
 import '../app/scope.dart';
 import '../platform/desktop.dart';
+import '../state/file_presence.dart';
 import '../state/app_controller.dart';
 import '../state/library.dart';
 import 'glass.dart';
@@ -186,14 +187,19 @@ class _Viewer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ext = item.extension;
-    if (!File(item.path).existsSync()) return _Fallback(controller: controller, item: item, missing: true);
+    if (!FilePresence.exists(item.path)) return _Fallback(controller: controller, item: item, missing: true);
     if (_images.contains(ext) || (Platform.isAndroid && (ext == 'heic' || ext == 'heif'))) {
+      // Decoded at roughly twice the viewport so zooming still has detail,
+      // instead of at native resolution: a 50 MP photo decodes to about
+      // 200 MB of RGBA, on the UI isolate, just to be shown on a phone.
+      final cap = (MediaQuery.sizeOf(context).width * MediaQuery.devicePixelRatioOf(context) * 2).round();
       return InteractiveViewer(
         maxScale: 8,
         child: Center(
           child: Image.file(
             File(item.path),
             fit: BoxFit.contain,
+            cacheWidth: cap > 0 ? cap : null,
             errorBuilder: (_, __, ___) => _Fallback(controller: controller, item: item),
           ),
         ),
@@ -241,7 +247,7 @@ class _TextView extends StatelessWidget {
         final data = snap.data;
         if (data == null) return const Center(child: CircularProgressIndicator());
         return Container(
-          color: const Color(0xFF0B1022),
+          color: AppColors.surface,
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(14),
             child: Column(
@@ -405,7 +411,7 @@ class _InfoPanel extends StatelessWidget {
         );
     return Container(
       constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.45),
-      color: const Color(0xFF0E1530),
+      color: AppColors.surfaceHi,
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -434,19 +440,47 @@ class _InfoPanel extends StatelessWidget {
 
 /// File Metadata Explorer: EXIF, document properties, media info and
 /// security flags, grouped and translated.
-class _MetadataSection extends StatelessWidget {
+class _MetadataSection extends StatefulWidget {
   const _MetadataSection({required this.path, required this.showGps, required this.openUrl});
   final String path;
   final bool showGps;
   final Future<bool> Function(String url) openUrl;
+
+  @override
+  State<_MetadataSection> createState() => _MetadataSectionState();
+}
+
+class _MetadataSectionState extends State<_MetadataSection> {
+  // Held in state rather than created in build(). Inspecting a file parses
+  // EXIF/PDF/OOXML/MP4 structures, so starting a fresh one on every rebuild
+  // (opening the info panel, swiping a page, a theme change) re-did all of
+  // that work and flashed the progress bar each time.
+  late Future<FileMetadata> _future = inspectFile(widget.path);
+
+  @override
+  void didUpdateWidget(covariant _MetadataSection old) {
+    super.didUpdateWidget(old);
+    if (old.path != widget.path) _future = inspectFile(widget.path);
+  }
+
+  String get path => widget.path;
+  bool get showGps => widget.showGps;
+  Future<bool> Function(String url) get openUrl => widget.openUrl;
 
   static const _order = ['security', 'gps', 'camera', 'image', 'document', 'media', 'audio', 'file'];
 
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<FileMetadata>(
-      future: inspectFile(path),
+      future: _future,
       builder: (context, snap) {
+        if (snap.hasError) {
+          return Padding(
+            padding: const EdgeInsets.all(8),
+            child: Text(context.tr('meta_unreadable'),
+                style: const TextStyle(color: AppColors.muted, fontSize: 12.5)),
+          );
+        }
         final m = snap.data;
         if (m == null) return const Padding(padding: EdgeInsets.all(8), child: LinearProgressIndicator(minHeight: 2));
         final fields = m.fields.where((f) => (showGps || f.group != 'gps') && f.key != 'size').toList();
@@ -590,7 +624,7 @@ class _ApkView extends StatelessWidget {
           statusColor = AppColors.cyan;
         }
         return Container(
-          color: const Color(0xFF0B1022),
+          color: AppColors.surface,
           child: ListView(
             padding: const EdgeInsets.all(20),
             children: [

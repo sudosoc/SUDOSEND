@@ -4,12 +4,14 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
+import 'package:wraith_core/models.dart';
 import 'package:wraith_core/organize.dart';
 import 'package:wraith_core/util.dart';
 
 import '../app/scope.dart';
 import '../state/app_controller.dart';
 import 'background.dart';
+import 'glass.dart';
 import 'library_page.dart' show categoryColor, categoryLabel;
 import 'sync_page.dart' show SubPageHeader;
 import 'theme.dart';
@@ -40,6 +42,7 @@ class _StorageMapPageState extends State<StorageMapPage> {
   final List<MapNode> _path = [];
   MapNode? _disk;
   bool _scanning = false;
+  String? _scanError;
 
   AppController get c => widget.controller;
 
@@ -84,23 +87,34 @@ class _StorageMapPageState extends State<StorageMapPage> {
   Future<void> _scanDisk() async {
     final dir = c.saveDir;
     if (dir == null || _scanning) return;
-    setState(() => _scanning = true);
-    final raw = await compute(scanFolderSizes, dir.path);
+    setState(() {
+      _scanning = true;
+      _scanError = null;
+    });
     MapNode build(Map<String, Object?> m, int depth) {
-      final children = (m['c'] as List<Object?>? ?? const []).cast<Map<String, Object?>>();
+      final children = (m['c'] as List<Object?>? ?? const []).whereType<Map<String, Object?>>().toList();
       return MapNode(
-        m['n'] as String,
-        (m['s'] as num).toInt(),
+        (m['n'] as String?) ?? '?',
+        (m['s'] as num?)?.toInt() ?? 0,
         _palette[depth % _palette.length],
         [for (final ch in children) build(ch, depth + 1)],
       );
     }
 
-    if (!mounted) return;
-    setState(() {
-      _disk = build(raw, 0);
-      _scanning = false;
-    });
+    // Wrapped, and `_scanning` cleared in a `finally`: a failed isolate spawn
+    // or an unexpected shape left the view saying "scanning…" for ever, with
+    // no way to retry but leaving and re-entering the page — which started
+    // the same failing scan again.
+    try {
+      final raw = await compute(scanFolderSizes, dir.path);
+      if (!mounted) return;
+      setState(() => _disk = build(raw, 0));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _scanError = describeError(e));
+    } finally {
+      if (mounted) setState(() => _scanning = false);
+    }
   }
 
   @override
@@ -125,7 +139,11 @@ class _StorageMapPageState extends State<StorageMapPage> {
                 SubPageHeader(title: context.tr('heat_title')),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: SegmentedButton<String>(
+                  // Scrolls rather than overflowing: three word labels do not
+                  // fit a narrow phone, and are longer again in Arabic.
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: SegmentedButton<String>(
                     showSelectedIcon: false,
                     segments: [
                       ButtonSegment(value: 'device', label: Text(context.tr('heat_by_device'))),
@@ -140,6 +158,7 @@ class _StorageMapPageState extends State<StorageMapPage> {
                       });
                       if (_mode == 'disk' && _disk == null) _scanDisk();
                     },
+                  ),
                   ),
                 ),
                 Padding(
@@ -170,6 +189,23 @@ class _StorageMapPageState extends State<StorageMapPage> {
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                     child: _scanning
                         ? Center(child: Text(context.tr('heat_scanning'), style: const TextStyle(color: AppColors.muted)))
+                        : _scanError != null
+                        ? Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(_scanError!,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(color: AppColors.muted)),
+                                const SizedBox(height: 12),
+                                GhostButton(
+                                  label: context.tr('try_again'),
+                                  icon: Icons.refresh_rounded,
+                                  onPressed: _scanDisk,
+                                ),
+                              ],
+                            ),
+                          )
                         : node == null || node.size == 0
                             ? Center(child: Text(context.tr('heat_empty'), style: const TextStyle(color: AppColors.muted)))
                             : Treemap(

@@ -11,10 +11,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 
+import 'disk.dart';
 import 'models.dart';
 import 'pairing.dart';
 import 'util.dart';
@@ -45,7 +48,12 @@ class WebShare {
     this.basePort = 47840,
     this.pin,
     this.maxDownloads,
+    this.maxUploadBytes = 8 * 1024 * 1024 * 1024,
   });
+
+  /// Ceiling for one browser upload. Anyone with the link can post, so an
+  /// unbounded body is a way to fill the device's storage from a browser.
+  final int maxUploadBytes;
 
   /// Optional PIN visitors must enter (WeTransfer-Pro-style protected link).
   final String? pin;
@@ -117,11 +125,30 @@ class WebShare {
 
   // ─────────────────────────── HTTP ───────────────────────────
 
+  /// Wrong PIN or token attempts against this share from every address
+  /// together. A per-IP limit alone is not much of a limit: a short numeric
+  /// PIN falls quickly to anyone who can use a handful of source addresses,
+  /// and on a LAN those are free.
+  int _totalFailures = 0;
+  static const int _maxTotalFailures = 60;
+
+  /// True when this share has been locked by too many failed attempts.
+  bool get locked => _totalFailures >= _maxTotalFailures;
+
   bool _limited(String ip) {
+    if (locked) return true;
     final now = DateTime.now().millisecondsSinceEpoch;
     final hits = (_failures[ip] ?? <int>[])..removeWhere((t) => now - t > 10 * 60 * 1000);
+    // Addresses that have gone quiet are dropped so the map cannot grow for
+    // the life of the share.
+    _failures.removeWhere((k, v) => v.isEmpty && k != ip);
     _failures[ip] = hits;
     return hits.length >= 20;
+  }
+
+  void _noteFailure(String ip) {
+    (_failures[ip] ??= <int>[]).add(DateTime.now().millisecondsSinceEpoch);
+    _totalFailures++;
   }
 
   void _headers(HttpResponse res, String type) {
@@ -148,7 +175,7 @@ class WebShare {
         seg[0] == 's' &&
         constantTimeEquals(utf8.encode(seg[1]), utf8.encode(token));
     if (!ok) {
-      _failures[ip]!.add(DateTime.now().millisecondsSinceEpoch);
+      _noteFailure(ip);
       res.statusCode = HttpStatus.notFound;
       await res.close();
       return;
@@ -158,7 +185,30 @@ class WebShare {
     // PIN gate: everything except the PIN form needs the session cookie.
     if (pin != null && !_hasSession(req)) {
       if (rest.length == 1 && rest[0] == 'pin' && req.method == 'POST') {
-        final body = await utf8.decoder.bind(req).join();
+        // A PIN form body is a few dozen bytes. Reading it with `join()`
+        // buffered whatever was sent into one string, so anyone holding the
+        // link — the PIN is not needed to reach this branch — could POST
+        // hundreds of megabytes and have them held in memory.
+        if ((req.contentLength) > 512) {
+          res.statusCode = HttpStatus.requestEntityTooLarge;
+          await res.close();
+          return;
+        }
+        final buf = BytesBuilder(copy: false);
+        var oversized = false;
+        await for (final chunk in req) {
+          buf.add(chunk);
+          if (buf.length > 512) {
+            oversized = true;
+            break;
+          }
+        }
+        if (oversized) {
+          res.statusCode = HttpStatus.requestEntityTooLarge;
+          await res.close();
+          return;
+        }
+        final body = utf8.decode(buf.takeBytes(), allowMalformed: true);
         final given = Uri.splitQueryString(body)['pin'] ?? '';
         if (constantTimeEquals(utf8.encode(given), utf8.encode(pin!))) {
           res.statusCode = HttpStatus.seeOther;
@@ -168,7 +218,7 @@ class WebShare {
                 'ss=${_sessionValue()}; Path=/s/$token/; HttpOnly; SameSite=Strict; Max-Age=${ttl.inSeconds}');
           await res.close();
         } else {
-          _failures[ip]!.add(DateTime.now().millisecondsSinceEpoch);
+          _noteFailure(ip);
           final arabic = (req.headers.value(HttpHeaders.acceptLanguageHeader) ?? '').toLowerCase().startsWith('ar');
           _headers(res, 'text/html; charset=utf-8');
           res.statusCode = HttpStatus.forbidden;
@@ -245,12 +295,26 @@ class WebShare {
       final name = sanitizeFileName(raw);
       final dir = await (uploadDirFor?.call(name) ?? saveDir());
       await dir.create(recursive: true);
+      // Anyone holding the link can post here, over plain HTTP, so the body
+      // needs a ceiling: without one a guest on the Wi-Fi can stream until
+      // the volume is full. The free-space check gives the same protection
+      // the app-to-app path gets from the storage guard.
+      final free = (await diskSpace(dir.path))?.$1;
+      final budget = free == null
+          ? maxUploadBytes
+          : min(maxUploadBytes, max(0, free - 200 * 1024 * 1024));
+      if (req.contentLength > budget) {
+        res.statusCode = HttpStatus.requestEntityTooLarge;
+        await res.close();
+        return;
+      }
       final part = File(p.join(dir.path, '.$name.web-part'));
       final sink = part.openWrite();
       var size = 0;
       try {
         await for (final chunk in req) {
           size += chunk.length;
+          if (size > budget) throw const WraithException('Upload too large');
           sink.add(chunk);
         }
         await sink.close();

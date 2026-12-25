@@ -4,7 +4,7 @@
 
 <p align="center">
   <b>Secure. Local. Instant.</b><br>
-  End-to-end encrypted file sharing between Android, Windows, Linux, macOS and iPhone on the same network.<br>
+  End-to-end encrypted file sharing between Android, Windows, Linux and macOS on the same network.<br>
   No cloud · no accounts · no internet · no ads.
 </p>
 
@@ -12,7 +12,7 @@
   <a href="https://github.com/sudosoc/SUDOSEND/releases/latest"><img src="https://img.shields.io/github/v/release/sudosoc/SUDOSEND?label=download&color=22d3ee" alt="latest release"></a>
   <a href="https://github.com/sudosoc/SUDOSEND/actions/workflows/ci.yml"><img src="https://github.com/sudosoc/SUDOSEND/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT"></a>
-  <img src="https://img.shields.io/badge/platforms-Android%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20macOS%20%C2%B7%20iOS-8b5cf6" alt="platforms">
+  <img src="https://img.shields.io/badge/platforms-Android%20%C2%B7%20Windows%20%C2%B7%20Linux%20%C2%B7%20macOS-8b5cf6" alt="platforms">
 </p>
 
 <p align="center">
@@ -41,7 +41,7 @@ everything about *your own* device (tap the chip in the header). Nothing else to
 | | |
 |---|---|
 | <img src="docs/screenshots/phone-home.png" width="260"> | **Nearby** — devices on your network appear within seconds. Tap one to send; pick *Files*, *Folder* or *Text* first, or just drag & drop on desktop. A green dot means it was heard in the last few seconds. |
-| <img src="docs/screenshots/phone-my-device.png" width="260"> | **My device** — your name, IP address and a QR code. The other device scans it to pair instantly, with no code to compare. Also where you switch *Receiving* on or off. |
+| <img src="docs/screenshots/phone-my-device.png" width="260"> | **My device** — your name, IP address and a QR code. The other device scans it to pair instantly, with no code to compare. It also shows whether *stealth mode* is on; the switch itself is in Settings → Privacy. |
 | <img src="docs/screenshots/phone-files.png" width="260"> | **Files** — everything you received, searchable, with timeline, previews, duplicate detection and a metadata explorer (EXIF, PDF/Office properties, security flags). |
 | <img src="docs/screenshots/phone-chat.png" width="260"> | **Messages** — encrypted chat with each device. If the other side is briefly unreachable the message waits and is retried automatically; you can tap to retry any failed one. |
 | <img src="docs/screenshots/phone-devices.png" width="260"> | **Devices** — nicknames, trust levels, groups and permission profiles per device. |
@@ -81,7 +81,7 @@ Windows, Linux and macOS get a wide layout with a side-by-side view.
 - [A quick tour](#a-quick-tour)
 - [What's new](#whats-new)
 - [Features](#features)
-- [Install](#install) — [which file?](#which-file-do-i-download) · [Android](#android) · [Windows](#windows) · [Linux](#linux--kali-debian-ubuntu-raspberry-pi-os) · [macOS](#macos) · [iPhone](#iphone--ipad) · [one-line Linux](#one-line-install-linux)
+- [Install](#install) — [which file?](#which-file-do-i-download) · [Android](#android) · [Windows](#windows) · [Linux](#linux--kali-debian-ubuntu-raspberry-pi-os) · [macOS](#macos) · [one-line Linux](#one-line-install-linux)
 - [Updating](#updating)
 - [First transfer](#first-transfer)
 - [Where received files go](#where-received-files-go)
@@ -94,6 +94,13 @@ Windows, Linux and macOS get a wide layout with a side-by-side view.
 ---
 
 ## What's new
+
+**0.12 — a security pass.** Where something used to go wrong quietly, it now stops and says so: the
+identity key is never saved unprotected, the blocked-device list cannot lose itself to an interrupted
+save, and an update with no published checksum is refused. Location is now stripped from iPhone photos
+and video too, not just JPEG and PNG, and the accept dialog warns about risky or disguised file names
+while you are deciding. Releases ship a `SHA256SUMS` file. iOS builds are paused until the iPhone side
+actually works.
 
 **0.11 — a new look and a simpler structure.** Four tabs instead of six (Nearby · Files · Transfers ·
 Messages); everything about your own device lives in one *My device* page. New "Obsidian" design: solid
@@ -188,9 +195,13 @@ button that explains what it does — in English and Arabic.
 - **Secure file handling** — never opens anything by itself; warns before opening programs, scripts,
   macros and **disguised files** (`invoice.pdf.exe`, a program renamed `.pdf`); Windows
   **Mark-of-the-Web** and macOS **quarantine** on received files
-- **Photo privacy** — GPS location (or all metadata) is stripped before sending, without re-compressing
+- **Photo privacy** — GPS location (or all metadata) is stripped before sending, without
+  re-compressing: JPEG, PNG, and HEIC/HEIF/AVIF photos plus MP4/MOV video (the location boxes are
+  blanked in place, so playback and file size are untouched). RAW files are sent unchanged — the
+  Metadata Explorer will still show you what they carry
 - **Flood protection**, **block list**, **stealth mode**
-- Private key kept in **Android Keystore** / **Windows DPAPI**
+- Private key kept in **Android Keystore** / **Windows DPAPI**, or an owner-only file elsewhere. If the
+  key store refuses, the key is **not** written to disk in the clear — the app tells you instead
 
 ### App
 - **Arabic and English** with full right-to-left layout
@@ -220,7 +231,6 @@ each labelled with its system, e.g. **SUDOSEND (Android) — arm64-v8a · most p
 | Kali / Raspberry Pi OS / Ubuntu — **Raspberry Pi** / ARM64 | `sudosend_<version>_arm64.deb` | `sudo apt install ./sudosend_*_arm64.deb` |
 | Fedora / Arch / openSUSE / any Linux | [`x64.tar.gz`](https://github.com/sudosoc/SUDOSEND/releases/latest/download/sudosend-linux-x64.tar.gz) · [`arm64.tar.gz`](https://github.com/sudosoc/SUDOSEND/releases/latest/download/sudosend-linux-arm64.tar.gz) | `./install.sh` |
 | Mac, Apple Silicon or Intel (macOS 12+) | [`sudosend-macos.zip`](https://github.com/sudosoc/SUDOSEND/releases/latest/download/sudosend-macos.zip) | unzip, drag to Applications |
-| iPhone / iPad | [`sudosend-ios-unsigned.ipa`](https://github.com/sudosoc/SUDOSEND/releases/latest/download/sudosend-ios-unsigned.ipa) | sideload (below) |
 | Server / headless | `sudosend-cli-*` | copy and run |
 
 > **Linux: x64 or arm64?** Run `uname -m`. `x86_64` → **x64 / amd64**. `aarch64` → **arm64**
@@ -282,12 +292,11 @@ menu entry, and offers to open the firewall ports. `--yes` answers everything wi
 
 ### iPhone / iPad
 
-![Install on iPhone — 4 steps](docs/install/ios.png)
-
-No App Store build yet. Sideload `sudosend-ios-unsigned.ipa` with a free Apple ID using
-[AltStore](https://altstore.io) or [Sideloadly](https://sideloadly.io) (refresh every 7 days).
-Apple blocks network discovery for unapproved apps, so on iPhone **scan the other device's QR**
-(header chip → My device) or use **IP / link**. Files are in the **Files** app → *On My iPhone → SUDOSEND*.
+**Not available yet.** The iOS build is not published: the platform-specific half of the app
+(local-network multicast, notifications, the share sheet, the downloads folder) is implemented for
+Android only, so an iOS build cannot discover devices — the one thing SUDOSEND is for. It will come
+back once that is written. Until then, an iPhone can still **receive and send through a browser**:
+open *Browser share* on a SUDOSEND device and scan the link.
 
 > The install pictures are **illustrations** of the steps; the exact wording of your system's dialogs
 > may differ slightly. The app screenshots above are real renders of the app.
@@ -297,7 +306,7 @@ Apple blocks network discovery for unapproved apps, so on iPhone **scan the othe
 Detects your CPU and distro, downloads the right file and installs it:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sudosoc/SUDOSEND/main/get.sh | bash
+curl -fsSL https://github.com/sudosoc/SUDOSEND/releases/latest/download/get.sh | bash
 ```
 
 ---
@@ -305,8 +314,9 @@ curl -fsSL https://raw.githubusercontent.com/sudosoc/SUDOSEND/main/get.sh | bash
 ## Updating
 
 - **In the app:** Settings → About → **Check for updates**. Android downloads the APK and opens the
-  installer, Windows runs the new installer, Linux shows the one-line command. Every download is checked
-  against the SHA-256 GitHub publishes. An optional check at startup can be turned off in Features.
+  installer, Windows runs the new installer, Linux shows the one-line command. Every download is checked against the
+  SHA-256 GitHub publishes, and an update that does not publish one is refused rather than installed.
+  An optional check at startup can be turned off in Features.
 - **Command line:** `sudosend update`.
 
 > **Android "App not installed" when updating:** Android only installs an update signed with the same
@@ -398,17 +408,16 @@ sudosend --help
 | A transfer was declined automatically | Not enough free space (*Storage guard*), the device is *send only*, or it is blocked — see *Statistics → Audit log*. |
 | A received file was deleted right away | *Duplicate files → Remove the new copy* is on, and you already had an identical file. |
 | Browser link doesn't open on the other device | Same Wi-Fi/hotspot, and allow TCP 47840–47849 in the firewall. |
-| Folder sync doesn't start | Both devices must trust each other and be online; check *Features → Folder sync* and the device's permissions. Not on iOS. |
+| Folder sync doesn't start | Both devices must trust each other and be online; check *Features → Folder sync* and the device's permissions. Not on iOS (no iOS build). |
 | Speed test refused | The other device must trust you and allow speed tests. |
 | Wi-Fi Direct finds nothing | Wi-Fi ON on both phones, SUDOSEND open on both, *Nearby devices* allowed (Location ON on Android ≤ 12); accept the *Invitation to connect*. |
 | Hotspot won't start | Turn off normal tethering, turn on Location (Android ≤ 12), allow *Nearby devices*. |
 | A shared app won't install | Allow *Install unknown apps* for SUDOSEND; an app signed by a different developer than the installed one must be uninstalled first; split apps need all their parts (send the app again). |
 | A deleted file is needed again | *Settings → Recovery & trash* → **Restore** (kept for the days you chose). |
 | Search across devices finds nothing on a device | It must be trusted, online, and allow *Search across devices* (Features) and *Search my files* (its device permissions). |
-| No video preview on Windows/Linux | Videos open in your system player there; in-app video is on Android, iOS and macOS. |
+| No video preview on Windows/Linux | Videos open in your system player there; in-app video is on Android and macOS. |
 | Chat says a device is *offline* | It shows *offline* only if nothing was heard from it for ~15 s. SUDOSEND probes the last known address on opening the chat; if it still fails, the message is queued and sent automatically when the device is back. Check both are on the same network. |
 | A chat message shows a red *failed* mark | Tap it to retry. The reason is shown (device offline, rejected, or timed out). |
-| iPhone doesn't list any devices | Expected for sideloaded apps — scan the other device's QR or use **IP / link**. |
 | Devices ask for the code again after an update | The device key couldn't be unlocked (OS key store reset) and was recreated — pair again. |
 
 ---
@@ -450,7 +459,7 @@ push, and benchmarks the crypto core. Full builds for all platforms run when the
 ### Releases and signing
 
 - **Releasing:** bump `version:` in `pubspec.yaml` and add `release_notes/<version>.md`. CI builds Android,
-  Windows, Linux (x64 + ARM64), macOS and iOS and publishes a release with every file labelled by system.
+  Windows, Linux (x64 + ARM64) and macOS, and publishes a release with every file labelled by system.
 - **Where:** releases are published **in this repository**. If a `RELEASE_TOKEN` secret is set (a
   fine-grained token with *Contents: Read and write* on `sudosoc/SUDOSEND-APP`), they go to that public
   downloads repository instead, so this one can be private. The app and `get.sh` look in both and take
@@ -507,7 +516,7 @@ test/                   RFC 8439 vectors, loopback end-to-end tests, organizatio
 
 | | SUDOSEND | LocalSend | KDE Connect | Quick Share |
 |---|:-:|:-:|:-:|:-:|
-| Android · Windows · Linux · macOS · iOS | ✅ | ✅ | ⚠️ iOS limited | ❌ no Linux / iOS |
+| Android · Windows · Linux · macOS | ✅ | ✅ | ⚠️ iOS limited | ❌ no Linux / iOS |
 | No internet, no account | ✅ | ✅ | ✅ | ⚠️ |
 | Verify the other device (code or QR) | ✅ | — | ✅ pairing | ✅ |
 | **Signed proof of delivery**, verifiable offline | ✅ | — | — | — |
@@ -551,7 +560,7 @@ Found a vulnerability? Please email **ceo@sudosoc.com** rather than opening a pu
 ## Roadmap
 
 - Permanent Android release key and signed / notarized desktop builds
-- Folder sync on iOS (security-scoped bookmarks)
+- An iOS build at all: the native bridge (multicast, notifications, share intake), then folder sync with security-scoped bookmarks
 - Play Store and App Store builds
 
 ## License
