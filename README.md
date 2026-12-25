@@ -95,6 +95,13 @@ Windows, Linux and macOS get a wide layout with a side-by-side view.
 
 ## What's new
 
+**0.12 — a security pass.** Where something used to go wrong quietly, it now stops and says so: the
+identity key is never saved unprotected, the blocked-device list cannot lose itself to an interrupted
+save, and an update with no published checksum is refused. Location is now stripped from iPhone photos
+and video too, not just JPEG and PNG, and the accept dialog warns about risky or disguised file names
+while you are deciding. Releases ship a `SHA256SUMS` file. iOS builds are paused until the iPhone side
+actually works.
+
 **0.11 — a new look and a simpler structure.** Four tabs instead of six (Nearby · Files · Transfers ·
 Messages); everything about your own device lives in one *My device* page. New "Obsidian" design: solid
 surfaces, a single green accent, IBM Plex type, no animated background — calmer and faster, in English
