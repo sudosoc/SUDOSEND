@@ -22,7 +22,7 @@ import 'package:wraith_core/vault_windows.dart';
 import 'package:wraith_core/web_share.dart';
 import 'package:wraith_core/wraith.dart';
 
-const _version = '0.11.0';
+const _version = '0.12.1';
 
 const _usage = '''
 SUDOSEND $_version — secure local file sharing (Wraith Protocol)
