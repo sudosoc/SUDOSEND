@@ -95,6 +95,11 @@ Windows, Linux and macOS get a wide layout with a side-by-side view.
 
 ## What's new
 
+**0.12.2 — hardening follow-up.** The free-space check no longer switches itself off on a drive whose
+name contains a space; PDF warnings now cover the whole file instead of its first and last pages, and
+say how much was read; macros in older Office files are detected; a photo whose metadata could not be
+removed says so instead of going out silently. Analysis now runs with `strict-casts`.
+
 **0.12 — a security pass.** Where something used to go wrong quietly, it now stops and says so: the
 identity key is never saved unprotected, the blocked-device list cannot lose itself to an interrupted
 save, and an update with no published checksum is refused. Location is now stripped from iPhone photos

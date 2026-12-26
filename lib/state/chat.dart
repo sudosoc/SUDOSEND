@@ -76,10 +76,21 @@ class ChatStore {
       final m = await SafeFile.readJson(store._file, (j) => j as Map<String, dynamic>);
       if (m != null) {
         for (final e in m.entries) {
-          final v = e.value as Map<String, dynamic>;
-          final t = ChatThread(e.key, v['name'] as String? ?? '?')..unread = v['unread'] as int? ?? 0;
-          t.messages.addAll((v['m'] as List<dynamic>).map(ChatMessage.fromJson).whereType<ChatMessage>());
-          store.threads[e.key] = t;
+          // Each thread is parsed on its own. Inside one shared try, a single
+          // thread missing its message list aborted the loop — so every thread
+          // after it in iteration order was silently lost while the earlier
+          // ones survived.
+          try {
+            final v = e.value as Map<String, dynamic>;
+            final t = ChatThread(e.key, v['name'] as String? ?? '?');
+            t.messages.addAll(
+                (v['m'] as List<dynamic>? ?? const []).map(ChatMessage.fromJson).whereType<ChatMessage>());
+            // Clamped: the badge could claim more unread than there are
+            // messages left after the per-thread trim.
+            final claimed = v['unread'] as int? ?? 0;
+            t.unread = claimed.clamp(0, t.messages.length);
+            store.threads[e.key] = t;
+          } catch (_) {}
         }
       }
     } catch (_) {}

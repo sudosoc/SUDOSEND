@@ -37,16 +37,37 @@ Future<(int, int)?> diskSpace(String path) async {
 }
 
 Future<(int, int)?> _df(String path) async {
-  final r = await Process.run('df', ['-Pk', path]);
-  if (r.exitCode != 0) return null;
+  // `--` so a receive directory whose name begins with '-' is not read as an
+  // option, and `-P` for the single-line POSIX format.
+  var r = await Process.run('df', ['-Pk', '--', path]);
+  if (r.exitCode != 0) {
+    // BSD/macOS df has no `--`; fall back without it.
+    r = await Process.run('df', ['-Pk', path]);
+    if (r.exitCode != 0) return null;
+  }
   final lines = (r.stdout as String).trim().split('\n');
   if (lines.length < 2) return null;
-  // Filesystem 1024-blocks Used Available Capacity Mounted-on (name may contain spaces).
+
+  // POSIX output is:
+  //   Filesystem 1024-blocks Used Available Capacity Mounted-on
+  // Only the *first* field (the device) and the *last* (the mount point) can
+  // contain spaces. Counting columns from the end therefore breaks on a mount
+  // point like "/media/seif/My Drive": the fields shift, int.tryParse returns
+  // null, diskSpace returns null — and a null reads as "unknown", which the
+  // storage guard treats as "fits". A whole protection used to switch itself
+  // off because of a space in a folder name.
+  //
+  // So the numbers are taken from the front instead: skip the device name,
+  // which is everything up to the first all-digit field.
   final cols = lines.last.trim().split(RegExp(r'\s+'));
   if (cols.length < 6) return null;
-  final n = cols.length;
-  final total = int.tryParse(cols[n - 5]);
-  final avail = int.tryParse(cols[n - 3]);
+  var i = 0;
+  while (i < cols.length && int.tryParse(cols[i]) == null) {
+    i++;
+  }
+  if (i + 2 >= cols.length) return null;
+  final total = int.tryParse(cols[i]);
+  final avail = int.tryParse(cols[i + 2]);
   if (total == null || avail == null) return null;
   return (avail * 1024, total * 1024);
 }

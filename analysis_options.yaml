@@ -2,9 +2,32 @@ analyzer:
   exclude:
     - build/**
     - android/**
+  language:
+    # The single highest-value setting for this codebase: it turns every
+    # implicit dynamic->T downcast into an analysis error. Most of what this
+    # project parses is untrusted — network frames, JSON from a peer,
+    # platform-channel maps, file metadata — and an unchecked cast there is a
+    # runtime TypeError in front of the user rather than a clean failure.
+    strict-casts: true
+  errors:
+    # The lints below are promoted from `info` to `error`, because CI runs
+    # `flutter analyze --no-fatal-infos`: at info severity every rule here,
+    # including the two explicitly enabled ones, was advisory and nothing in
+    # the project could ever fail on them.
+    unawaited_futures: error
+    only_throw_errors: error
+    use_build_context_synchronously: error
+
 include: package:flutter_lints/flutter.yaml
 
 linter:
   rules:
     curly_braces_in_flow_control_structures: true
     prefer_const_constructors: true
+    # A stream subscription or sink left open in a widget or controller is the
+    # classic Flutter leak, and this codebase is full of both.
+    cancel_subscriptions: true
+    close_sinks: true
+    unawaited_futures: true
+    only_throw_errors: true
+    avoid_dynamic_calls: true

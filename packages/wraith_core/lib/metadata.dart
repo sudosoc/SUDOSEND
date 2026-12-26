@@ -289,7 +289,12 @@ Uint8List? _jpeg(Uint8List b, bool all) {
     final payloadAt = i + 4;
     var keep = true;
     if (marker == 0xE1) {
-      if (_startsWith(b, payloadAt, _exifHeader)) {
+      // `len >= 8` before the slice: a segment declaring a length of 2 to 7
+      // whose following bytes happen to spell "Exif\0\0" gave a sublistView
+      // with end < start, a RangeError, and — because the caller treats any
+      // failure as "send the original" — a photo going out with its GPS
+      // intact while the UI said metadata removal was on.
+      if (len >= 8 && _startsWith(b, payloadAt, _exifHeader)) {
         final tiff = Uint8List.fromList(Uint8List.sublistView(b, payloadAt + 6, i + 2 + len));
         if (all) {
           orientation ??= _Tiff.parse(tiff)?.orientation();

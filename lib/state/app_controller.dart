@@ -1217,6 +1217,11 @@ class AppController extends ChangeNotifier {
       bool scrub = true}) async {
     var target = peer;
     final files = scrub ? await _scrubFor(peer, input) : input;
+    if (failedToScrub.isNotEmpty) {
+      audit.add(AuditKind.riskyFile,
+          device: peer.name, detail: 'metadata not removed from ${failedToScrub.join(', ')}');
+      _messages.add(t('scrub_failed', {'name': failedToScrub.first}));
+    }
     var job = await _engine.send(target, files,
         text: text, pairToken: pairToken, previews: previews);
     for (final wait in const [Duration(seconds: 3), Duration(seconds: 10)]) {
@@ -1468,10 +1473,13 @@ class AppController extends ChangeNotifier {
         !_fpRe.hasMatch(fp) ||
         trust.isBlocked(fp)) return;
     final outgoing = job.direction == TransferDirection.outgoing;
+    // From a completed transfer, so the fingerprint is proven: this is the
+    // only path allowed to rewrite a known device's stored identity.
     devices.seen(fp,
         name: job.peerName,
         platform: job.peerPlatform,
         address: addr,
+        confirmed: true,
         port:
             outgoing ? job.peerPort : (devices[fp]?.lastPort ?? kTransferPort));
     _lastContact[fp] = DateTime.now();
@@ -1538,6 +1546,9 @@ class AppController extends ChangeNotifier {
     var fresh = false;
     for (final p in peers) {
       if (p.manual) continue;
+      // Beacons are unauthenticated, so this refreshes "last seen" but is
+      // not allowed to overwrite the name or address of a device we have
+      // actually completed a handshake with.
       fresh |= devices.seen(p.id,
           name: p.name,
           platform: p.platform,
@@ -2267,6 +2278,11 @@ class AppController extends ChangeNotifier {
 
   Directory? _scrubDir;
 
+  /// Files whose metadata could not be removed in the last send, even though
+  /// their type is one this app claims to handle. Surfaced to the user rather
+  /// than left to a silent fail-open.
+  final List<String> failedToScrub = [];
+
   /// Copies of JPEG/PNG files with location (or all) metadata removed, in a
   /// temp folder; other files and devices allowed to get originals pass through.
   Future<List<FileEntry>> _scrubFor(Peer peer, List<FileEntry> files) async {
@@ -2274,6 +2290,7 @@ class AppController extends ChangeNotifier {
     if (mode == MetadataMode.off || files.isEmpty) return files;
     if (trust.isTrusted(peer.id) && settings.prefsFor(peer.id).keepMetadata)
       return files;
+    failedToScrub.clear();
     if (!files.any((f) => canScrub(f.name))) return files;
     final dir = _scrubDir ??= Directory(
         p.join((await getTemporaryDirectory()).path, 'sudosend-clean'));
@@ -2302,6 +2319,11 @@ class AppController extends ChangeNotifier {
             path: copy.path,
             mtime: f.mtime));
       } catch (_) {
+        // The file claimed to be scrubbable and could not be scrubbed, so it
+        // is about to go out with whatever it carries. Say so: failing open
+        // in silence on a privacy control is the wrong default, and the user
+        // can still cancel.
+        failedToScrub.add(f.name);
         out.add(f); // never block a transfer because of metadata
       }
     }

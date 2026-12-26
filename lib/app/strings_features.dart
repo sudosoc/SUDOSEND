@@ -564,6 +564,7 @@ const Map<String, Map<String, String>> featureStrings = {
     'rec_healthy_sub':
         'Checked at every start: unfinished file moves are completed or rolled back, and damaged data files are restored from their backup.',
     'rec_write_failed': 'Could not be saved to disk',
+    'scrub_failed': 'Metadata could not be removed from {name} — it was sent as it is.',
     'trash_delete_failed': 'Could not delete {name} — it is still in the trash.',
     'settings_reset_warning': 'Some settings could not be read and are back at their defaults — sharing features were switched off to be safe. Check Settings.',
     'trust_store_warning': 'The trusted/blocked device list could not be read whole. Check it in Settings before accepting anything.',
@@ -1195,6 +1196,7 @@ const Map<String, Map<String, String>> featureStrings = {
     'rec_healthy_sub':
         'بيتراجع في كل تشغيل: أي نقل ملفات ما خلصش بيكمل أو بيرجع، وملفات البيانات اللي باظت بترجع من النسخة الاحتياطية.',
     'rec_write_failed': 'مقدرش يتحفظ على القرص',
+    'scrub_failed': 'مقدرش يشيل الميتاداتا من {name} — اتبعت زي ما هو.',
     'trash_delete_failed': 'مقدرش يمسح {name} — لسه في السلة.',
     'settings_reset_warning': 'بعض الإعدادات مقدرش يقراها ورجعت للوضع الافتراضي — وقفلت مزايا المشاركة للأمان. راجع الإعدادات.',
     'trust_store_warning': 'قائمة الأجهزة الموثوقة/المحظورة مقدرش يقراها كاملة. راجعها في الإعدادات قبل ما تقبل أي حاجة.',

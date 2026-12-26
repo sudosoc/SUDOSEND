@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:wraith_core/models.dart';
 import 'package:wraith_core/identity.dart';
 
 class SharedPayload {
@@ -269,14 +270,14 @@ class NativeBridge {
   /// Starts a local-only hotspot. Returns (ssid, password); throws a
   /// user-readable message on failure.
   Future<({String ssid, String password})> startHotspot() async {
-    if (!available) throw 'Hotspot mode is available on Android';
+    if (!available) throw const WraithException('Hotspot mode is available on Android');
     try {
       final m = await _channel.invokeMethod<Map<Object?, Object?>>('startHotspot');
       final ssid = m?['ssid'] as String?;
-      if (ssid == null) throw 'Hotspot did not report its name';
+      if (ssid == null) throw const WraithException('Hotspot did not report its name');
       return (ssid: ssid, password: (m?['password'] as String?) ?? '');
     } on PlatformException catch (e) {
-      throw e.message ?? e.code;
+      throw WraithException(e.message ?? e.code);
     }
   }
 

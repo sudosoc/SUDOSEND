@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -14,7 +16,12 @@ Future<void> main(List<String> args) async {
   // Desktop: a second launch ("Send to SUDOSEND", "Open with…") passes its
   // files to the running window instead of starting another instance.
   if (isDesktop && await SingleInstance.handOff(args)) exit(0);
-  final controller = AppController(initialArgs: args)..init();
+  final controller = AppController(initialArgs: args);
+  // Deliberately not awaited: the UI shows a boot screen and then the error.
+  // But the failure must be *handled*, not dropped — init() sets
+  // `startupError` itself, and this keeps anything it rethrows out of the
+  // zone's unhandled-error path.
+  unawaited(controller.init().catchError((Object _) {}));
   runApp(SudoSendApp(controller: controller));
 }
 

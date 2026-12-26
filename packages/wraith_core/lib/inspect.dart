@@ -35,8 +35,21 @@ class FileMetadata {
 
   bool get hasLocation => latitude != null && longitude != null;
 
+  /// Most fields one file may contribute.
+  ///
+  /// Each value was already capped at 300 characters, but nothing limited how
+  /// many there could be: a 512 KB JPEG made of ~100 000 one-byte comment
+  /// segments produced that many fields, and the Explorer renders them in a
+  /// non-lazy Column — a layout pass over 100 000 widgets.
+  static const int maxFields = 400;
+  bool truncated = false;
+
   void add(String group, String key, Object? value) {
     if (value == null) return;
+    if (fields.length >= maxFields) {
+      truncated = true;
+      return;
+    }
     final v = '$value'.replaceAll('\u0000', '').trim();
     if (v.isEmpty) return;
     fields.add(MetaField(group, key, v.length > 300 ? '${v.substring(0, 300)}…' : v));
@@ -69,6 +82,7 @@ Future<FileMetadata> inspectFile(String path) async {
     } else if (_starts(head, '%PDF-')) {
       meta.format = 'PDF';
       _pdf(head, tail, meta);
+      await _pdfSecurity(raf, size, meta);
     } else if (_starts(head, 'PK') && (lower.endsWith('x') || lower.endsWith('m'))) {
       meta.format = 'Office Open XML';
       await _ooxml(raf, size, tail, meta);
@@ -78,6 +92,14 @@ Future<FileMetadata> inspectFile(String path) async {
     } else if (_starts(head, 'ID3')) {
       meta.format = 'MP3 (ID3)';
       _id3(head, meta);
+    } else if (head.length >= 8 &&
+        head[0] == 0xD0 && head[1] == 0xCF && head[2] == 0x11 && head[3] == 0xE0 &&
+        head[4] == 0xA1 && head[5] == 0xB1 && head[6] == 0x1A && head[7] == 0xE1) {
+      // Legacy Office (.doc/.xls/.ppt) is an OLE compound file, and was never
+      // inspected at all — so the classic macro vector could never be flagged
+      // while the README promised "Office macros" without qualification.
+      meta.format = 'Microsoft Office (legacy)';
+      await _ole(raf, size, meta);
     }
   } catch (_) {
     // Partial results are fine.
@@ -99,7 +121,7 @@ FileMetadata inspectBytes(Uint8List bytes) {
       _png(bytes, meta);
     } else if (_starts(bytes, '%PDF-')) {
       meta.format = 'PDF';
-      _pdf(bytes, bytes, meta);
+      _pdf(bytes, bytes, meta, scanMarkers: true);
     } else if (_starts(bytes, 'ID3')) {
       meta.format = 'MP3 (ID3)';
       _id3(bytes, meta);
@@ -142,7 +164,9 @@ void _jpeg(Uint8List b, FileMetadata meta) {
     final len = (b[i + 2] << 8) | b[i + 3];
     if (len < 2 || i + 2 + len > b.length) return;
     final p = i + 4;
-    if (marker == 0xE1 && p + 6 <= b.length && _starts(Uint8List.sublistView(b, p), 'Exif\u0000\u0000')) {
+    // `len >= 8`: a short APP1 followed by the Exif magic gave a slice with
+    // end < start, and the RangeError discarded every field found so far.
+    if (marker == 0xE1 && len >= 8 && p + 6 <= b.length && _starts(Uint8List.sublistView(b, p), 'Exif\u0000\u0000')) {
       _exif(Uint8List.sublistView(b, p + 6, i + 2 + len), meta);
     } else if (marker == 0xE1 && _starts(Uint8List.sublistView(b, p), 'http://ns.adobe.com/xap/1.0/')) {
       meta.add('security', 'xmp', 'present');
@@ -318,7 +342,7 @@ void _png(Uint8List b, FileMetadata meta) {
 
 // ─────────────────────────── PDF ───────────────────────────
 
-void _pdf(Uint8List head, Uint8List tail, FileMetadata meta) {
+void _pdf(Uint8List head, Uint8List tail, FileMetadata meta, {bool scanMarkers = false}) {
   final h = latin1.decode(head, allowInvalid: true);
   final t = identical(head, tail) ? h : latin1.decode(tail, allowInvalid: true);
   final version = RegExp(r'^%PDF-(\d\.\d)').firstMatch(h);
@@ -343,9 +367,67 @@ void _pdf(Uint8List head, Uint8List tail, FileMetadata meta) {
     }
   }
   if (text.contains('/Encrypt')) meta.add('security', 'encrypted', 'yes');
-  if (RegExp(r'/JavaScript|/JS\s').hasMatch(text)) meta.add('security', 'javascript', 'yes');
-  if (text.contains('/OpenAction') || text.contains('/Launch')) meta.add('security', 'autoAction', 'yes');
+  // When the caller already holds the whole file (inspectBytes), the markers
+  // are checked right here. The on-disk path leaves them to _pdfSecurity,
+  // which scans the whole file in windows rather than just head and tail.
+  if (scanMarkers) {
+    _pdfMarkers(text, meta);
+    meta.add('security', 'scanned', 'whole file');
+  }
+}
+
+/// The markers the security panel reports on, over whatever text it is given.
+void _pdfMarkers(String text, FileMetadata meta) {
+  if (RegExp(r'/JavaScript|/JS[\s(/\[<]').hasMatch(text)) meta.add('security', 'javascript', 'yes');
+  if (text.contains('/OpenAction') || text.contains('/Launch') || RegExp(r'/AA[\s(/\[<]').hasMatch(text)) {
+    meta.add('security', 'autoAction', 'yes');
+  }
   if (text.contains('/EmbeddedFile')) meta.add('security', 'embeddedFiles', 'yes');
+  if (text.contains('/ObjStm')) meta.add('security', 'compressedObjects', 'yes — not inspected');
+}
+
+/// Scans a PDF for the markers the security panel reports on.
+///
+/// This used to run over the first 512 KB and last 128 KB only, which on any
+/// file over 640 KB leaves an unscanned middle — padding a weaponised PDF past
+/// that and placing `/OpenAction` in the gap produced *no* flags at all. A
+/// user who opens the Metadata Explorer, sees no warning and concludes the
+/// file is inert has been actively misled, so the scan now covers the whole
+/// file in windows, and says how much of it it actually read.
+///
+/// What it still cannot see: objects inside a Flate-compressed `/ObjStm`,
+/// which is where a modern PDF normally keeps them. Those are reported as
+/// present rather than quietly ignored, so an empty result is never passed
+/// off as a clean bill of health.
+Future<void> _pdfSecurity(RandomAccessFile raf, int size, FileMetadata meta) async {
+  const window = 1024 * 1024;
+  const overlap = 64; // longest marker plus slack, so none is cut in half
+  const budget = 256 * 1024 * 1024;
+
+  final found = StringBuffer();
+  var at = 0;
+  var scanned = 0;
+  while (at < size && scanned < budget) {
+    final chunk = await _readAt(raf, at, window);
+    if (chunk.isEmpty) break;
+    // Only the markers are kept, not the window itself, so memory stays flat
+    // however big the file is.
+    final text = latin1.decode(chunk, allowInvalid: true);
+    for (final marker in const ['/JavaScript', '/JS ', '/OpenAction', '/Launch', '/AA ', '/EmbeddedFile', '/ObjStm']) {
+      if (text.contains(marker.trim()) && !found.toString().contains(marker)) found.write(marker);
+    }
+    scanned += chunk.length;
+    if (chunk.length < window) break;
+    at += window - overlap;
+  }
+
+  _pdfMarkers(found.toString(), meta);
+  meta.add(
+      'security',
+      'scanned',
+      scanned >= size
+          ? 'whole file'
+          : '${(scanned / (1024 * 1024)).toStringAsFixed(0)} MB of ${(size / (1024 * 1024)).toStringAsFixed(0)} MB');
 }
 
 String _pdfString(String s) {
@@ -459,10 +541,16 @@ String _xmlUnescape(String s) => s
 
 Future<void> _mp4(RandomAccessFile raf, int size, FileMetadata meta) async {
   final epoch1904 = DateTime.utc(1904);
+  // A budget for the *whole* walk, not per container. `guard` below bounds
+  // siblings and `depth` bounds nesting, but sibling ranges are disjoint, so a
+  // balanced tree of nested containers could still visit millions of boxes —
+  // each one a seek and a 16-byte read, awaited on the calling isolate. A
+  // 10 MB crafted file was tens of seconds of frozen UI.
+  var budget = 4096;
   Future<void> walk(int start, int end, int depth) async {
     var at = start;
     var guard = 0;
-    while (at + 8 <= end && guard++ < 4096) {
+    while (at + 8 <= end && guard++ < 4096 && budget-- > 0) {
       final h = await _readAt(raf, at, 16);
       if (h.length < 8) return;
       var len = (h[0] << 24) | (h[1] << 16) | (h[2] << 8) | h[3];
@@ -488,7 +576,10 @@ Future<void> _mp4(RandomAccessFile raf, int size, FileMetadata meta) async {
           await walk(body, at + len, depth + 1);
         case 'mvhd':
           final d = await _readAt(raf, body, 32);
-          if (d.isNotEmpty) {
+          // The v0 layout needs 20 bytes and v1 needs 32; `isNotEmpty` let a
+          // truncated box index past the end, and that RangeError threw away
+          // every field the walk had already collected.
+          if (d.length >= 20 && (d[0] != 1 || d.length >= 32)) {
             final v1 = d[0] == 1;
             int u32(int o) => (d[o] << 24) | (d[o + 1] << 16) | (d[o + 2] << 8) | d[o + 3];
             int u64(int o) => u32(o) * 0x100000000 + u32(o + 4);
@@ -587,4 +678,35 @@ void _id3(Uint8List b, FileMetadata meta) {
     }
     i = data + size;
   }
+}
+
+
+/// Legacy Office documents are OLE compound files. A full parse of the
+/// directory stream is more than this needs: the macro project lives in a
+/// stream literally named "VBA", and the name appears in the directory as
+/// UTF-16, so a windowed scan for it is enough to raise the flag honestly.
+Future<void> _ole(RandomAccessFile raf, int size, FileMetadata meta) async {
+  const window = 1024 * 1024;
+  const budget = 64 * 1024 * 1024;
+  // "VBA" and "Macros" as UTF-16LE, which is how OLE stores directory names.
+  final needles = ['V\u0000B\u0000A\u0000', 'M\u0000a\u0000c\u0000r\u0000o\u0000s\u0000'];
+  var at = 0;
+  var scanned = 0;
+  var macros = false;
+  while (at < size && scanned < budget && !macros) {
+    final chunk = await _readAt(raf, at, window);
+    if (chunk.isEmpty) break;
+    final text = String.fromCharCodes(chunk);
+    for (final n in needles) {
+      if (text.contains(n)) {
+        macros = true;
+        break;
+      }
+    }
+    scanned += chunk.length;
+    if (chunk.length < window) break;
+    at += window - 32;
+  }
+  if (macros) meta.add('security', 'macros', 'yes');
+  meta.add('security', 'scanned', scanned >= size ? 'whole file' : '${(scanned / (1024 * 1024)).toStringAsFixed(0)} MB');
 }

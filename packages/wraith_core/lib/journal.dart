@@ -136,6 +136,7 @@ class RecoveryResult {
 Future<RecoveryResult> recoverJournal(Journal j) async {
   final r = RecoveryResult();
   for (final op in j.pending()) {
+    var unresolved = false;
     try {
       switch (op.kind) {
         case 'replace':
@@ -154,14 +155,20 @@ Future<RecoveryResult> recoverJournal(Journal j) async {
               r.repaired.add('removed partial copy ${to.path}');
             } else {
               r.needsAttention.add('two copies: ${from.path} and ${to.path}');
+              unresolved = true;
             }
           }
       }
     } catch (e) {
       r.needsAttention.add('${op.kind}: $e');
+      unresolved = true;
     }
-    j.end(op.id);
+    // An operation that still needs a human decision stays pending. Ending it
+    // and then compacting dropped it for good, so if the user did not act on
+    // the one-shot message nothing was left to come back to.
+    if (!unresolved) j.end(op.id);
   }
-  j.compact();
+  // Only compact when nothing was left open, for the same reason.
+  if (r.needsAttention.isEmpty) j.compact();
   return r;
 }

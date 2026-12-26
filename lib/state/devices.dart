@@ -50,6 +50,10 @@ class DeviceProfile {
   DateTime lastSeen;
   String? lastAddress;
   int? lastPort;
+
+  /// True once this device has completed a handshake with us. Until then the
+  /// profile is only what an unauthenticated beacon claimed.
+  bool handshaken = false;
   final List<DeviceSession> sessions = [];
 
   Map<String, Object?> toJson() => {
@@ -59,6 +63,7 @@ class DeviceProfile {
         'last': lastSeen.millisecondsSinceEpoch,
         if (lastAddress != null) 'addr': lastAddress,
         if (lastPort != null) 'port': lastPort,
+        if (handshaken) 'hs': true,
         'sessions': [for (final s in sessions) s.toJson()],
       };
 
@@ -74,6 +79,7 @@ class DeviceProfile {
         lastAddress: raw['addr'] as String?,
         lastPort: (raw['port'] as num?)?.toInt(),
       );
+      d.handshaken = raw['hs'] == true;
       d.sessions.addAll((raw['sessions'] as List<dynamic>? ?? const []).map(DeviceSession.fromJson).whereType<DeviceSession>());
       return d;
     } catch (_) {
@@ -108,18 +114,48 @@ class DeviceRegistry {
 
   DeviceProfile? operator [](String fp) => profiles[fp];
 
+  /// Most device profiles kept. Discovery beacons are unauthenticated, so a
+  /// fingerprint costs an attacker nothing: without a cap, spoofed beacons
+  /// grow devices.json without limit.
+  static const int maxProfiles = 512;
+
   /// Records that [fp] is visible right now. Returns true if it just came online.
-  bool seen(String fp, {required String name, required String platform, String? address, int? port}) {
+  ///
+  /// [confirmed] must be true only when the fingerprint came from a completed
+  /// handshake, not from a beacon. A beacon claiming a *trusted* device's
+  /// fingerprint used to rewrite that device's stored name, address and port
+  /// — which then fed outbox delivery, chat targets and the unicast
+  /// announcements sent to "remembered" addresses, so an attacker could point
+  /// them at an address of their choosing.
+  bool seen(String fp,
+      {required String name,
+      required String platform,
+      String? address,
+      int? port,
+      bool confirmed = false}) {
     final now = DateTime.now();
+    final existing = profiles[fp];
+    if (existing == null && profiles.length >= maxProfiles) {
+      // Full: drop the least recently seen rather than grow.
+      final oldest = profiles.values.reduce((a, b) => a.lastSeen.isBefore(b.lastSeen) ? a : b);
+      if (oldest.lastSeen.isAfter(now.subtract(const Duration(minutes: 5)))) return false;
+      profiles.remove(oldest.fingerprint);
+    }
     final d = profiles.putIfAbsent(
       fp,
       () => DeviceProfile(fingerprint: fp, name: name, platform: platform, firstSeen: now, lastSeen: now),
     );
-    d
-      ..name = name
-      ..platform = platform == 'unknown' ? d.platform : platform
-      ..lastAddress = address ?? d.lastAddress
-      ..lastPort = port ?? d.lastPort;
+    // An unconfirmed beacon may refresh "last seen", but it may not rewrite
+    // the identity of a profile this device has actually talked to.
+    final mayRewrite = confirmed || !d.handshaken;
+    if (confirmed) d.handshaken = true;
+    if (mayRewrite) {
+      d
+        ..name = name
+        ..platform = platform == 'unknown' ? d.platform : platform
+        ..lastAddress = address ?? d.lastAddress
+        ..lastPort = port ?? d.lastPort;
+    }
     final last = d.sessions.lastOrNull;
     var fresh = false;
     if (last != null && now.difference(last.end) <= mergeGap) {

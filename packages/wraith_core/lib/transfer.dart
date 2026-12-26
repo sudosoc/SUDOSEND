@@ -332,13 +332,15 @@ class TransferEngine {
 
   Future<Socket> _connect(Peer peer) async {
     final addresses = [peer.address, ...peer.alternates];
-    Object? lastError;
+    WraithException? lastError;
     for (final address in addresses) {
       try {
         return await Socket.connect(address, peer.port,
             timeout: addresses.length == 1 ? const Duration(seconds: 8) : const Duration(seconds: 4));
       } catch (e) {
-        lastError = e;
+        // Wrapped so what finally comes out of this function is typed, and a
+        // caller can catch WraithException rather than bare Object.
+        lastError = WraithException('Could not reach ${address.address}: $e');
       }
     }
     throw lastError ?? const WraithException('No address to connect to');
@@ -914,7 +916,13 @@ class TransferEngine {
             }
           } else {
             dest = await uniqueFile(targets[index].dir, targets[index].baseName);
-            await part.rename(dest.path);
+            try {
+              await part.rename(dest.path);
+            } finally {
+              // The name is taken by a real file now (or the rename failed and
+              // it should go back in the pool).
+              releaseReservation(dest.path);
+            }
           }
           partFile = null;
           hasher = null;

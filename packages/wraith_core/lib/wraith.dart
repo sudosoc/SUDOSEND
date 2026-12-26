@@ -67,7 +67,7 @@ class FrameReader {
         _wake();
       },
       onError: (Object e) {
-        _error = e;
+        _error = WraithException('Connection failed: $e');
         _wake();
       },
       onDone: () {
@@ -87,7 +87,7 @@ class FrameReader {
   int _headOffset = 0;
   Completer<void>? _waiter;
   bool _closed = false;
-  Object? _error;
+  WraithException? _error;
 
   void _wake() {
     final w = _waiter;

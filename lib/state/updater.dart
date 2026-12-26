@@ -61,12 +61,12 @@ class Updater {
   /// The newest release across [kReleaseRepos]. Throws if none can be read.
   Future<UpdateInfo> latest() async {
     UpdateInfo? best;
-    Object? error;
+    Exception? error;
     for (final repo in kReleaseRepos) {
       try {
         final info = await _latestIn(repo);
         if (best == null || isNewer(info.version, best.version)) best = info;
-      } catch (e) {
+      } on Exception catch (e) {
         error ??= e;
       }
     }

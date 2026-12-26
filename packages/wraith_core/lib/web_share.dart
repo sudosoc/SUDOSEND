@@ -166,6 +166,35 @@ class WebShare {
     final ip = req.connectionInfo?.remoteAddress.address ?? '?';
     final res = req.response;
     final seg = req.uri.pathSegments;
+
+    // The share is reached by IP, never by name, so a Host header carrying a
+    // domain is refused.
+    //
+    // That is what closes DNS rebinding: a page on any origin can point a name
+    // it controls at this device's LAN address and then talk to the share with
+    // the browser's own credentials — and the upload endpoint accepts a
+    // CORS-simple POST, so no preflight would stop it. The 128-bit path token
+    // was the only other barrier, and links to a share get pasted around.
+    final host = req.headers.host?.toLowerCase();
+    if (host != null && host != 'localhost' && InternetAddress.tryParse(host) == null) {
+      res.statusCode = HttpStatus.misdirectedRequest;
+      await res.close();
+      return;
+    }
+    if (host != null && req.headers.port != null && port != 0 && req.headers.port != port) {
+      res.statusCode = HttpStatus.misdirectedRequest;
+      await res.close();
+      return;
+    }
+    // A cross-site request is refused outright: nothing here is meant to be
+    // reachable from another page.
+    final site = req.headers.value('sec-fetch-site');
+    if (site != null && site != 'same-origin' && site != 'none') {
+      res.statusCode = HttpStatus.forbidden;
+      await res.close();
+      return;
+    }
+
     if (_limited(ip)) {
       res.statusCode = HttpStatus.tooManyRequests;
       await res.close();
@@ -324,7 +353,11 @@ class WebShare {
         rethrow;
       }
       final dest = await uniqueFile(dir, name);
-      await part.rename(dest.path);
+      try {
+        await part.rename(dest.path);
+      } finally {
+        releaseReservation(dest.path);
+      }
       _headers(res, 'application/json');
       res.write(jsonEncode({'ok': true, 'name': p.basename(dest.path), 'size': size}));
       await res.close();

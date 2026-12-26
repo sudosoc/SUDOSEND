@@ -150,17 +150,40 @@ List<String> sanitizeRelativePath(String input) {
 
 /// Returns a file in [dir] named [name] that does not exist yet:
 /// photo.jpg → photo (1).jpg → photo (2).jpg …
+/// Destination paths handed out by [uniqueFile] and not yet written.
+///
+/// `exists()` followed by a `rename()` is a time-of-check/time-of-use gap: the
+/// engine accepts up to 8 concurrent sessions, so two senders delivering
+/// `report.pdf` into the same folder both resolved the same free name and the
+/// second rename silently replaced the first — and the first file had already
+/// been verified, recorded and indexed, so the Files tab showed an entry whose
+/// bytes were now a different file with a different hash.
+final Set<String> _reservedPaths = {};
+
+/// Picks a free name in [dir] for [name], reserving it against concurrent
+/// callers until [releaseReservation] is called for the returned path.
 Future<File> uniqueFile(Directory dir, String name) async {
   final stem = p.basenameWithoutExtension(name);
   final ext = p.extension(name);
   var candidate = File(p.join(dir.path, name));
   var i = 1;
-  while (await candidate.exists()) {
+  while (await candidate.exists() || _reservedPaths.contains(candidate.path)) {
     candidate = File(p.join(dir.path, '$stem ($i)$ext'));
     i++;
+    // A sender may offer up to 100 000 files; without a ceiling this is a
+    // stat per collision and quadratic over a folder of same-named files.
+    if (i > 10000) {
+      candidate = File(p.join(dir.path, '$stem (${DateTime.now().microsecondsSinceEpoch})$ext'));
+      break;
+    }
   }
+  _reservedPaths.add(candidate.path);
   return candidate;
 }
+
+/// Releases a reservation made by [uniqueFile], once the file is in place (or
+/// the transfer that wanted it has failed).
+void releaseReservation(String path) => _reservedPaths.remove(path);
 
 bool constantTimeEquals(List<int> a, List<int> b) {
   if (a.length != b.length) return false;

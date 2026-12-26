@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'package:wraith_core/risk.dart';
@@ -33,12 +35,12 @@ Future<void> showIncomingDialog(BuildContext context, IncomingRequest request,
     {Future<bool> Function(IncomingRequest r)? onAcceptSync}) async {
   final navigator = Navigator.of(context);
   var open = true;
-  request.decision.then((_) {
+  unawaited(request.decision.then((_) {
     if (open && navigator.mounted) {
       open = false;
       navigator.pop();
     }
-  });
+  }));
   await showDialog<void>(
     context: context,
     barrierDismissible: false,
